@@ -1,0 +1,46 @@
+{
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.991,0.259,0.515,1.000"
+  },
+  "groups": [
+    {
+      "name": "Aerial",
+      "layers": [
+        {
+          "name": "Aerial",
+          "image-name": "Aerial.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.3
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.67
+      }
+    },
+    {
+      "name": "Glass screen",
+      "layers": [
+        {
+          "name": "Glass screen",
+          "image-name": "Screen.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.43
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.85
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

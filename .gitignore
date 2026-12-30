@@ -1,0 +1,10 @@
+.DS_Store
+Build/
+.build/
+.derivedData/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Verification/
+BiliSwift-Source.zip
+cookies.json
