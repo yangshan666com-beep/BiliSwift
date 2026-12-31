@@ -189,6 +189,12 @@ struct LiveAudit {
         } catch { record("search.bangumi", false, error.localizedDescription) }
 
         do {
+            let b = try await search.searchBangumi(keyword: "明日方舟焰曙黎明")
+            record("search.season", b.first?.title.contains("焰烬曙明") == true,
+                   "count=\(b.count) first=\(b.first?.seasonID ?? 0)")
+        } catch { record("search.season", false, error.localizedDescription) }
+
+        do {
             let l = try await search.searchLiveRooms(keyword: "游戏")
             record("search.live", !l.isEmpty, "count=\(l.count)")
         } catch { record("search.live", false, error.localizedDescription) }

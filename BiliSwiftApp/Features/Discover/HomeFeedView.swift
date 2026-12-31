@@ -70,8 +70,9 @@ public struct HomeFeedView: View {
                         ForEach(0..<(count * 4), id: \.self) { _ in HomePlaceholder() }
                     } else {
                         let trigger = model.videos.suffix(count + 2).first?.id
-                        ForEach(model.videos) { video in
+                        ForEach(model.videos.enumerated(), id: \.element.id) { index, video in
                             VideoCardView(video: video).equatable()
+                                .previewArrival(index)
                                 .onAppear {
                                     if trigger == video.id && model.canContinue {
                                         Task { await loadMore() }
@@ -84,11 +85,9 @@ public struct HomeFeedView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 24)
                 .background {
-                    if let initialOffset {
-                        FeedPositionRestorer(offset: initialOffset) {
-                            self.initialOffset = nil
-                        }.allowsHitTesting(false)
-                    }
+                    FeedPositionTracker(offset: initialOffset, model: model, store: appStore) {
+                        self.initialOffset = nil
+                    }.allowsHitTesting(false)
                 }
                 if !model.replacing && !model.videos.isEmpty {
                     if model.isLoading { ProgressView().controlSize(.small).padding() }
@@ -101,7 +100,6 @@ public struct HomeFeedView: View {
         .onGeometryChange(for: Int.self) { proxy in
             Self.columnCount(width: proxy.size.width - 2 * inset, scale: scale)
         } action: { count = $0 }
-        .onScrollPhaseChange { _, phase in appStore.scrollFeed(phase != .idle) }
 #if BILI_TEST
         .onChange(of: count, initial: true) { _, n in ExperienceCheck.homeColumnCount = n }
         .onAppear { ExperienceCheck.searchText = $query }
@@ -114,24 +112,23 @@ public struct HomeFeedView: View {
             scroll.scrollTo(edge: .top)
         }
         .scrollPosition($scroll)
-        .onScrollGeometryChange(for: CGFloat?.self) { geometry in
-            // ScrollPosition(y:) uses the same coordinate space as contentOffset.
-            // A top anchor adapts if the toolbar height changes between visits.
-            geometry.contentOffset.y > -geometry.contentInsets.top ? geometry.contentOffset.y : nil
-        } action: { _, offset in
-            // Saving a position must never invalidate the grid during a scroll.
-            model.savedOffset = offset
-        }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(BiliTheme.ambientCanvas)
         .navigationTitle("")
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Text("bilibili")
-                    .headingFont(.system(size: 23, weight: .black, design: .rounded))
-                    .tracking(-1.15)
-                    .foregroundStyle(ClientAccent.sakura.color)
-                    .accessibilityLabel("哔哩哔哩")
+                Group {
+                    if let mark = NSImage(named: "HomeWordmark") {
+                        Image(nsImage: mark).renderingMode(.original).resizable()
+                            .scaledToFit().frame(width: 68, height: 31)
+                    } else {
+                        Text("bilibili")
+                            .headingFont(.system(size: 23, weight: .black, design: .rounded))
+                            .tracking(-1.15)
+                            .foregroundStyle(ClientAccent.sakura.color)
+                    }
+                }
+                .accessibilityLabel("哔哩哔哩")
             }.sharedBackgroundVisibility(.hidden)
         }
         .searchable(text: $query, placement: InterfacePreferences.shared.homeSearch == .centered ? .toolbarPrincipal : .toolbar, prompt: "搜索视频、UP 主或番剧")
@@ -241,39 +238,91 @@ public struct HomeFeedView: View {
 
 /// A restored ScrollPosition uses the lazy grid's estimated row heights.
 /// Reconcile it once with the real AppKit clip after the grid is in a window.
-private struct FeedPositionRestorer: NSViewRepresentable {
-    let offset: CGFloat
+private struct FeedPositionTracker: NSViewRepresentable {
+    let offset: CGFloat?
+    let model: HomeFeedView.Model
+    let store: AppStore
     let didRestore: () -> Void
 
+    /// Sample native scrolling at the screen cadence. Never invalidate
+    /// the SwiftUI grid for a new offset, and stop sampling when idle.
     final class Anchor: NSView {
+        weak var store: AppStore?
+        weak var model: HomeFeedView.Model?
+        weak var clip: NSClipView?
         var restore: ((NSScrollView) -> Void)?
+        private var ticker: CADisplayLink?
+        private var lastChange = 0.0
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            stopTracking()
             guard window != nil else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.window != nil, let scroll = self.enclosingScrollView else { return }
                 let action = self.restore
                 self.restore = nil
                 action?(scroll)
+                self.clip = scroll.contentView
+                scroll.contentView.postsBoundsChangedNotifications = true
+                NotificationCenter.default.addObserver(self, selector: #selector(self.moved),
+                    name: NSView.boundsDidChangeNotification, object: scroll.contentView)
             }
         }
-    }
 
+        @objc private func moved() {
+            guard store?.selectedTab == .home, let clip, !clip.inLiveResize, window != nil else { return }
+            lastChange = CACurrentMediaTime()
+            guard ticker == nil else { return }
+            let link = displayLink(target: self, selector: #selector(sync))
+            let fps = Float(max(1, min(120, window?.screen?.maximumFramesPerSecond ?? 60)))
+            link.preferredFrameRateRange = .init(minimum: fps, maximum: fps, preferred: fps)
+            ticker = link
+            store?.scrollFeed(true)
+            link.add(to: .main, forMode: .common)
+        }
+        @objc private func sync() {
+            if let clip, let scroll = enclosingScrollView, store?.selectedTab == .home {
+                let y = clip.bounds.minY
+                model?.savedOffset = y > -scroll.contentInsets.top + 0.5 ? y : nil
+            }
+            if CACurrentMediaTime() - lastChange > 0.09 || window == nil || store?.selectedTab != .home {
+                finishScrolling()
+            }
+        }
+        private func finishScrolling() {
+            guard let link = ticker else { return }
+            link.invalidate()
+            ticker = nil
+            store?.scrollFeed(false)
+        }
+        func stopTracking() {
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
+            finishScrolling()
+            clip = nil
+        }
+    }
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
-        anchor.restore = { native in
-            defer { didRestore() }
-            let clip = native.contentView
+        anchor.model = model
+        anchor.store = store
+        if let offset {
+            anchor.restore = { native in
+                defer { didRestore() }
+                let clip = native.contentView
 #if BILI_TEST
-            ExperienceCheck.note("restore offset \(offset) clip \(clip.bounds.minY)")
+                ExperienceCheck.note("restore offset \(offset) clip \(clip.bounds.minY)")
 #endif
-            guard abs(clip.bounds.minY - offset) > 0.5, !native.inLiveResize else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: offset))
-            native.reflectScrolledClipView(clip)
+                guard abs(clip.bounds.minY - offset) > 0.5, !native.inLiveResize else { return }
+                clip.scroll(to: NSPoint(x: clip.bounds.minX, y: offset))
+                native.reflectScrolledClipView(clip)
+            }
         }
         return anchor
     }
     func updateNSView(_ view: Anchor, context: Context) {}
+    static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stopTracking() }
 }
 
 private struct HomePlaceholder: View {

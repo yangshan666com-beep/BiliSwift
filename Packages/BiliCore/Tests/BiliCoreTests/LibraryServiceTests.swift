@@ -19,6 +19,12 @@ private final class LibraryProtocol: URLProtocol, @unchecked Sendable {
         func parameter(_ key: String) -> String? { params.first { $0.name == key }?.value }
         let data: String
         switch url.lastPathComponent {
+        case "list" where url.path.contains("/fav/resource") && parameter("keyword") == "直到":
+            if parameter("type") == "1" {
+                data = #"{"has_more":true,"medias":[{"id":55,"bvid":"BVExample","title":"<em>直到</em>明天"}]}"#
+            } else if parameter("type") == "0" && parameter("media_id") == "200" {
+                data = #"{"has_more":false,"medias":[{"id":22,"bvid":"BVLocal","title":"直到今天"}]}"#
+            } else { data = #"{"medias":[]}"# }
         case "list" where parameter("up_mid") == "14":
             data = #"{"list":[]}"#
         case "list" where parameter("pn") == "1":
@@ -66,6 +72,33 @@ struct LibraryServiceTests {
         #expect(compact.first?.id == 210)
         let picker = try await api.fetchCreatedFavFolders(mid: 14, resourceAID: 47)
         #expect(picker.first?.containsResource == true)
+    }
+
+    @Test func liveFavoriteScopes() async throws {
+        let api = await service()
+        let global = try await api.fetchFavFolderPage(mediaID: 200, keyword: " 直到 ", allFolders: true)
+        #expect(global.items.map(\.title) == ["直到明天"])
+        #expect(global.hasMore)
+        let local = try await api.fetchFavFolderPage(mediaID: 200, keyword: "直到")
+        #expect(local.items.map(\.id) == [22])
+        #expect(!local.hasMore)
+    }
+
+    @Test func similarSeasonRankAndDedupe() {
+        func season(_ id: Int64, _ name: String) -> SearchBangumiItem {
+            SearchBangumiItem(seasonID: id, mediaID: 0, title: name, coverURL: nil,
+                              areas: "", styles: "", indexShow: "", score: nil, desc: "")
+        }
+        let other = season(1, "明日方舟：黎明前奏")
+        let match = season(2, "明日方舟：焰烬曙明")
+        let dub = season(3, "明日方舟：焰烬曙明 中配版")
+        let term = "明日方舟焰曙黎明"
+        #expect(BiliSearchService.seriesPrefix(term, results: [other]) == "明日方舟")
+        #expect(BiliSearchService.seriesPrefix("明日方舟 焰烬曙明", results: [match]) == nil)
+        #expect(BiliSearchService.seriesPrefix("短词", results: []) == nil)
+        let ranked = BiliSearchService.rankSeasons(term, direct: [other],
+            related: [other, season(9, "无关结果"), match, dub, match])
+        #expect(ranked.map(\.seasonID) == [2, 3, 1])
     }
 
     @Test func inboxAndThread() async throws {

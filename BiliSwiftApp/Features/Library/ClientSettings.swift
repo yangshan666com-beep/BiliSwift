@@ -30,7 +30,7 @@ struct ClientSettings: View {
                     }.pickerStyle(.segmented)
                     HStack {
                         Text("字体大小")
-                        Slider(value: $ui.fontScale, in: 0.9...1.3, step: 0.05)
+                        SteppedSlider(value: $ui.fontScale, in: 0.9...1.3, step: 0.05)
                             .accessibilityLabel("字体大小")
                         Text(ui.fontScale, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit().frame(minWidth: 42)
@@ -45,6 +45,8 @@ struct ClientSettings: View {
                         }
                         Toggle("优先播放 DASH 高清流", isOn: $app.preferDASHPlayback)
                         Toggle("在进度条上预览画面", isOn: $previews)
+                        Toggle("触控板反馈", isOn: $ui.haptics)
+                            .help("拖动进度条或分档滑块时，在受支持的触控板上提供轻触反馈")
                         Toggle("默认开启字幕", isOn: $ui.subtitlesOn)
                         Text("有可用字幕时默认使用第一条。播放中仍可单独选择语言或关闭。")
                             .biliFont(.caption).foregroundStyle(.secondary)
@@ -102,9 +104,14 @@ struct ClientSettings: View {
                     Section("悬浮按钮") {
                         Toggle("显示搜索按钮", isOn: $ui.searchVisible)
                         ButtonPresets()
+                        Picker("按钮玻璃材质", selection: $ui.floatingMaterial) {
+                            ForEach(FloatingMaterial.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                        Text("材质只作用于三颗悬浮按钮。下方的搜索背景模糊单独调整。")
+                            .font(.caption).foregroundStyle(.secondary)
                         HStack {
                             Text("不透明度").frame(width: 125, alignment: .leading)
-                            Slider(value: $ui.actionOpacity, in: 0.15...1, step: 0.05).accessibilityLabel("悬浮按钮不透明度")
+                            SteppedSlider(value: $ui.actionOpacity, in: 0.15...1, step: 0.05).accessibilityLabel("悬浮按钮不透明度")
                             Text(ui.actionOpacity, format: .percent.precision(.fractionLength(0)))
                                 .monospacedDigit().frame(width: 50)
                         }
@@ -113,13 +120,13 @@ struct ClientSettings: View {
                         }.pickerStyle(.segmented)
                         HStack {
                             Text("按钮大小").frame(width: 125, alignment: .leading)
-                            Slider(value: $ui.buttonSize, in: 36...64, step: 2)
+                            SteppedSlider(value: $ui.buttonSize, in: 36...64, step: 2)
                                 .accessibilityLabel("按钮大小")
                             Text("\(Int(ui.buttonSize)) pt").monospacedDigit().frame(width: 50)
                         }
                         HStack {
                             Text("搜索背景模糊").frame(width: 125, alignment: .leading)
-                            Slider(value: $ui.blur, in: 0...1, step: 0.05)
+                            SteppedSlider(value: $ui.blur, in: 0...1, step: 0.05)
                                 .accessibilityLabel("搜索背景模糊")
                             Text(ui.blur, format: .percent.precision(.fractionLength(0))).monospacedDigit().frame(width: 50)
                         }
@@ -130,7 +137,7 @@ struct ClientSettings: View {
                         Toggle("显示动画", isOn: $ui.animate)
                         HStack {
                             Text("动画速率").frame(width: 125, alignment: .leading)
-                            Slider(value: $ui.speed, in: 0.5...2, step: 0.1).accessibilityLabel("动画速率")
+                            SteppedSlider(value: $ui.speed, in: 0.5...2, step: 0.1).accessibilityLabel("动画速率")
                             Text(String(format: "%.1f×", ui.speed)).monospacedDigit().frame(width: 50)
                         }.disabled(!ui.animate)
                         Text("只调整应用界面动效，系统空间切换、视频和弹幕保留各自的节奏。")
@@ -194,13 +201,18 @@ private struct ButtonPresets: View {
                             RoundedRectangle(cornerRadius: 13)
                                 .fill(.linearGradient(colors: [.indigo.opacity(0.26),.cyan.opacity(0.17),.pink.opacity(0.16)],
                                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                            HStack(spacing: 4) {
+                                ForEach(0..<4) { _ in
+                                    RoundedRectangle(cornerRadius: 5).fill(.indigo.opacity(0.16))
+                                }
+                            }.padding(8).allowsHitTesting(false)
                             VStack(spacing: 3) {
                                 ForEach(ui.searchVisible ? ["arrow.up", "arrow.clockwise", "magnifyingglass"] : ["arrow.up","arrow.clockwise"], id: \.self) { icon in
                                     let side = ui.buttonSize * 0.49
                                     Image(systemName: icon).font(.system(size: side * 0.42, weight: .semibold))
                                         .foregroundStyle(option == .clear ? ui.accent.color : .white)
                                         .frame(width: side, height: side)
-                                        .glassEffect(option == .clear ? .regular : .regular.tint(ui.accent.color), in: Circle())
+                                        .modifier(FloatingGlass(style: option))
                                 }
                             }.opacity(ui.actionOpacity).padding(8)
                         }.frame(height: 118)
@@ -278,7 +290,11 @@ private struct TransportSettings: View {
                             .glassEffect(.regular.tint(glass ? ui.playTint.glassTint(false) : .clear), in: Circle())
                     }
                 }
-            }.padding(10).background(Color.indigo.opacity(0.23), in: RoundedRectangle(cornerRadius: 12))
+            }.padding(10).background {
+                RoundedRectangle(cornerRadius: 12).fill(.linearGradient(colors: glass ?
+                    [Color.indigo, Color.black.opacity(0.87)] : [.indigo.opacity(0.18), .blue.opacity(0.1)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
             Picker(name, selection: binding) {
                 ForEach(CardPlayShape.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
@@ -300,7 +316,8 @@ private struct FontSettings: View {
                 scale("预览文字", $ui.previewScale, .subheadline, defaultValue: InterfacePreferences.defaultPreview)
                 scale("预览图标", $ui.previewIconScale, .body, defaultValue: InterfacePreferences.defaultIcons)
                 HStack {
-                    CardPlayBadge(pressed: false).frame(width: 66, height: 60)
+                    CardPlayBadge(pressed: false).frame(width: 72, height: 62)
+                        .background(.linearGradient(colors: [.indigo,.black], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 12))
                     VStack(alignment: .leading) {
                         Text("视频标题预览").previewFont(.subheadline.bold())
                         Label("稍后再看", systemImage: "clock").previewFont(.caption)
@@ -314,7 +331,7 @@ private struct FontSettings: View {
         HStack {
             Text(label).font(font.scaled(by: min(1.56, value.wrappedValue * ui.fontScale)))
                 .frame(width: 132, alignment: .leading)
-            Slider(value: value, in: 0.85...1.30, step: 0.05).accessibilityLabel(label)
+            SteppedSlider(value: value, in: 0.85...1.30, step: 0.05).accessibilityLabel(label)
             Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
                 .monospacedDigit().frame(width: 48)
             Button("默认") { value.wrappedValue = defaultValue }.disabled(abs(value.wrappedValue - defaultValue) < 0.001)
@@ -358,9 +375,42 @@ private struct ContentSettings: View {
             }
             Section("点映会") {
                 Toggle("提醒新的官方点映活动", isOn: $ui.screeningsEnabled)
-                Text("运行期间检查大会员点映话题和官方动态。首次同步不弹出往期活动，播放期间延后提醒。可在「侧栏」中显示点映会入口。")
+                Toggle("将点映会加入侧栏", isOn: Binding(
+                    get: { !SidebarLayout.shared.hidden.contains(.screenings) },
+                    set: { visible in
+                        var draft = SidebarLayout.shared.draft
+                        draft.show(.screenings, visible)
+                        SidebarLayout.shared.apply(draft)
+                    }
+                )).disabled(SidebarLayout.shared.visible == [.screenings])
+                Text("提醒与常驻入口可分别设置。首次同步不提醒旧活动。发现新活动时本次运行临时显示入口，播放结束后在首页展示海报。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct SteppedSlider: View {
+    @Binding var value: Double
+    let bounds: ClosedRange<Double>
+    let step: Double
+    @State private var drag = StepFeedback()
+
+    init(value: Binding<Double>, in limits: ClosedRange<Double>, step: Double) {
+        _value = value
+        bounds = limits
+        self.step = step
+    }
+
+    var body: some View {
+        Slider(value: $value, in: bounds, step: step, onEditingChanged: { editing in
+            if editing, NSEvent.pressedMouseButtons & 1 == 1 {
+                drag.begin(value: value - bounds.lowerBound, step: step)
+            } else { drag.end() }
+        })
+        .onChange(of: value) { _, next in
+            drag.move(value: next - bounds.lowerBound, step: step)
+        }
+        .onDisappear { drag.end() }
     }
 }

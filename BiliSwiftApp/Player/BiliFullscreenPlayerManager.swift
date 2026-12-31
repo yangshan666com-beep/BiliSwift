@@ -45,7 +45,7 @@ private final class SpaceTransition {
     var expanded = false
     var start = CGRect.zero
 
-    func move(to expanded: Bool, duration: TimeInterval = 0.34, completion: @escaping @MainActor () -> Void) {
+    func move(to expanded: Bool, duration: TimeInterval = 0.195, completion: @escaping @MainActor () -> Void) {
         let seconds = BiliMotion.duration(duration)
         let animation: Animation? = seconds > 0 ? .smooth(duration: seconds, extraBounce: 0.025) : nil
         withAnimation(animation, completionCriteria: .removed) {
@@ -83,7 +83,7 @@ private struct PlayerSpace: ViewModifier {
                 Color.black.opacity(amount)
                     .animation(BiliMotion.curve(transition.expanded
                         ? .easeOut(duration: 0.085)
-                        : .easeIn(duration: 0.23)), value: transition.expanded)
+                        : .easeIn(duration: 0.145)), value: transition.expanded)
                 ForEach([false, true], id: \.self) { top in
                     LinearGradient(colors: [.black, .black.opacity(0.88), .clear],
                                    startPoint: top ? .top : .bottom, endPoint: top ? .bottom : .top)
@@ -115,6 +115,8 @@ final class FullscreenControls {
     private var lastPointer: NSPoint?
     private(set) var lastActivity: TimeInterval = 0
     private var hideDockTask: Task<Void, Never>?
+    private var aboveControls = false
+    private var exitTask: Task<Void, Never>?
 
     func begin(_ controller: BiliPlayerController) {
         reset()
@@ -126,6 +128,8 @@ final class FullscreenControls {
         activeController?.fullScreenSettled = true
     }
     func hide() {
+        exitTask?.cancel()
+        aboveControls = false
         hideDockTask?.cancel()
         hideDockTask = nil
         activeController?.fullscreenDockVisible = false
@@ -140,11 +144,32 @@ final class FullscreenControls {
 
     // Moving a window underneath a stationary pointer can emit hover
     // callbacks. Only real movement in screen coordinates reveals the dock.
-    func pointerMoved(to point: NSPoint) {
-        guard let controller = activeController,
-              controller.fullScreenSettled else { return }
+    func pointerMoved(to point: NSPoint, bottom: CGFloat? = nil) {
+        guard let controller = activeController, controller.fullScreenSettled else { return }
         if let previous = lastPointer, hypot(point.x - previous.x, point.y - previous.y) < 2 { return }
         lastPointer = point
+        let distance = point.y - (bottom ?? controller.cinemaSurface?.window?.frame.minY ?? 0)
+        // Two thresholds keep a moving glass bar from retriggering itself.
+        if distance > 158 {
+            guard controller.fullscreenDockVisible, !aboveControls else { return }
+            aboveControls = true
+            lastActivity = CACurrentMediaTime()
+            exitTask?.cancel()
+            exitTask = Task { @MainActor [weak self, weak controller] in
+                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+                guard let self, let controller else { return }
+                while controller.scrubbing || controller.optionsVisible {
+                    do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+                }
+                guard self.activeController === controller, self.aboveControls, controller.fullScreenSettled else { return }
+                withAnimation(BiliMotion.curve(.easeOut(duration: 0.12))) { controller.fullscreenDockVisible = false }
+                self.aboveControls = false
+            }
+            return
+        }
+        guard distance <= 118 || controller.fullscreenDockVisible else { return }
+        aboveControls = false
+        exitTask?.cancel()
         let now = CACurrentMediaTime()
         guard !controller.fullscreenDockVisible || now - lastActivity > 0.24 else { return }
         revealDock(for: controller)
@@ -157,7 +182,7 @@ final class FullscreenControls {
         ExperienceCheck.note("dock activity playing=\(controller.wantsPlayback) front=\(NSApp.isActive)")
 #endif
         if !controller.fullscreenDockVisible {
-            withAnimation(BiliMotion.curve(.easeOut(duration: 0.16))) { controller.fullscreenDockVisible = true }
+            withAnimation(BiliMotion.curve(.easeOut(duration: 0.115))) { controller.fullscreenDockVisible = true }
         }
         hideDockTask?.cancel()
         hideDockTask = Task { @MainActor [weak self, weak controller] in
@@ -178,6 +203,38 @@ public final class BiliFullscreenPlayerManager: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var acceptMotionAfter: TimeInterval = 0
     private var recovery: Task<Void, Never>?
+    private var enteredFromKeyWindow = false
+    private var entryTime: TimeInterval = 0
+    private var focusRepair: Task<Void, Never>?
+
+    // WindowServer may hand activation to the desktop on completion of
+    // the Space move. Repair that one specific race. Never follow someone
+    // who deliberately clicked away, changed Spaces or switched apps.
+    private func settleKeyboard(in window: NSWindow) {
+        focusRepair?.cancel()
+        guard enteredFromKeyWindow else { return }
+        focusRepair = Task { @MainActor [weak self, weak window] in
+            for delay in [40, 100, 160] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, let window, window === self.fullscreenWindow,
+                      !self.leaving, window.isOnActiveSpace, window.isVisible,
+                      window.styleMask.contains(.fullScreen), window.attachedSheet == nil,
+                      !self.exitAfterEntry else { return }
+                if !NSApp.isActive {
+                    let sinceRequest = ProcessInfo.processInfo.systemUptime - self.entryTime
+                    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder",
+                          [.leftMouseDown, .rightMouseDown, .keyDown].allSatisfy({
+                              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) >= sinceRequest
+                          }) else { return }
+                    NSApp.activate()
+                }
+                if NSApp.isActive && !window.isKeyWindow && (NSApp.keyWindow == nil || NSApp.keyWindow === self.parent) {
+                    window.makeKeyAndOrderFront(nil)
+                    window.makeFirstResponder(window.contentView)
+                }
+            }
+        }
+    }
     /// A bare Escape sometimes targets a titlebar overlay, the previous
     /// responder, or no window at all during an AppKit Space transition.
     func handleEscape(from source: NSWindow?, repeating: Bool) -> Bool {
@@ -263,6 +320,8 @@ public final class BiliFullscreenPlayerManager: NSObject, NSWindowDelegate {
         guard let source = controller.inlineSurface, let owner = source.window else { return }
         let initialFrame = owner.convertToScreen(source.convert(source.bounds, to: nil))
         guard initialFrame.width > 1, initialFrame.height > 1 else { return }
+        enteredFromKeyWindow = NSApp.isActive && owner.isKeyWindow
+        entryTime = ProcessInfo.processInfo.systemUptime
         parent = owner
         guard let screen = owner.screen ?? NSScreen.main else { return }
         beginPresentation()
@@ -343,8 +402,17 @@ public final class BiliFullscreenPlayerManager: NSObject, NSWindowDelegate {
             self.transition.move(to: true) { [weak self, weak window] in
                 guard let self, let window, self.fullscreenWindow === window else { return }
                 guard !self.exitAfterEntry else { self.cleanupWindow(); return }
-                window.makeKey()
-                window.toggleFullScreen(nil)
+                guard !window.isMiniaturized else { self.cleanupWindow(); return }
+                window.makeKeyAndOrderFront(nil)
+                window.makeMain()
+                window.makeFirstResponder(window.contentView)
+                // Let the incoming window own a committed main/key transaction
+                // before AppKit transfers it to a separate Space.
+                DispatchQueue.main.async { [weak self, weak window] in
+                    guard let self, let window, window === self.fullscreenWindow else { return }
+                    guard !self.exitAfterEntry else { self.cleanupWindow(); return }
+                    window.toggleFullScreen(nil)
+                }
             }
         }
 
@@ -447,6 +515,7 @@ public final class BiliFullscreenPlayerManager: NSObject, NSWindowDelegate {
         if exitAfterEntry { exitFullscreen() }
         else {
             controls.settled(at: NSEvent.mouseLocation)
+            settleKeyboard(in: window)
         }
     }
 
@@ -485,7 +554,7 @@ public final class BiliFullscreenPlayerManager: NSObject, NSWindowDelegate {
             transition.start = CGRect(x: rect.minX - window.frame.minX, y: window.frame.maxY - rect.maxY,
                                       width: rect.width, height: rect.height)
         }
-        transition.move(to: false, duration: 0.30) { [weak self, weak window] in
+        transition.move(to: false, duration: 0.17) { [weak self, weak window] in
             guard let self, self.fullscreenWindow === window else { return }
             self.cleanupWindow()
         }
@@ -495,6 +564,8 @@ public final class BiliFullscreenPlayerManager: NSObject, NSWindowDelegate {
     private func cleanupWindow() {
         recovery?.cancel()
         recovery = nil
+        focusRepair?.cancel()
+        enteredFromKeyWindow = false
         NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: NSApp)
         NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         restorePresentation()

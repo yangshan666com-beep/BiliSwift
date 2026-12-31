@@ -182,6 +182,9 @@ public final class AppStore {
     var videoColorScheme: ColorScheme? { InterfacePreferences.shared.videoAppearance.resolve(colorScheme) }
     var colorScheme: ColorScheme? { appearance == "system" ? nil : (appearance == "dark" ? .dark : .light) }
     var searchPresented = false
+    var showingScopedResults: Bool {
+        searchPresented && pageActions.scope != nil && !pageActions.term.isEmpty
+    }
     @ObservationIgnored weak var hoveredCard: HeroCardSource?
     @ObservationIgnored private weak var pointerCard: HeroCardSource?
     @ObservationIgnored private var pointerVideo: BiliVideoCard?
@@ -217,7 +220,7 @@ public final class AppStore {
         if active { endCardHover() } else { restoreCardHover() }
     }
     private func restoreCardHover() {
-        guard controlsUnderPointer.isEmpty, !scrollingFeed, !searchPresented,
+        guard controlsUnderPointer.isEmpty, !scrollingFeed, !searchPresented || showingScopedResults,
               hero.phase == .idle || hero.phase == .expanded,
               let card = pointerCard, card.mounted, !card.tracking,
               let video = pointerVideo, video.id == card.representedID else { return }

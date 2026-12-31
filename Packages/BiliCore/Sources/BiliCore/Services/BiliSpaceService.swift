@@ -429,7 +429,8 @@ public struct BiliSpaceService: Sendable {
         try await fetchFavFolderPage(mediaID: mediaID, page: page).items
     }
 
-    public func fetchFavFolderPage(mediaID: Int64, page: Int = 1) async throws -> FavResourcePage {
+    public func fetchFavFolderPage(mediaID: Int64, page: Int = 1, keyword: String = "",
+                                   allFolders: Bool = false) async throws -> FavResourcePage {
         struct ResResp: Decodable, Sendable {
             let has_more: Bool?
             struct Media: Decodable, Sendable {
@@ -454,14 +455,16 @@ public struct BiliSpaceService: Sendable {
             let medias: [Media]?
         }
 
+        var params = ["media_id": String(mediaID), "pn": String(page), "ps": "20", "platform": "web"]
+        let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty {
+            params["keyword"] = term
+            params["type"] = allFolders ? "1" : "0"
+            params["order"] = "mtime"
+            params["tid"] = "0"
+        }
         let payload: ResResp = try await client.requestData(
-            urlString: "https://api.bilibili.com/x/v3/fav/resource/list",
-            params: [
-                "media_id": String(mediaID),
-                "pn": String(page),
-                "ps": "20",
-                "platform": "web"
-            ]
+            urlString: "https://api.bilibili.com/x/v3/fav/resource/list", params: params
         )
 
         let items = (payload.medias ?? []).map { item in
@@ -469,7 +472,7 @@ public struct BiliSpaceService: Sendable {
             return FavResourceItem(
                 id: item.id,
                 bvid: bvid,
-                title: item.title ?? "",
+                title: term.isEmpty ? (item.title ?? "") : BiliURLNormalizer.stripHTMLTags(item.title ?? ""),
                 coverURL: BiliURLNormalizer.normalize(item.cover),
                 duration: item.duration ?? 0,
                 upperName: item.upper?.name ?? "",
@@ -557,7 +560,18 @@ public struct BiliSpaceService: Sendable {
     }
 
     public struct FollowedSeries: Identifiable, Sendable, Decodable {
-        public struct Episode: Sendable, Decodable { public let index_show: String? }
+        public struct Episode: Sendable, Decodable {
+            public let index_show: String?
+            public let publishedAt: Date?
+            private enum CodingKeys: String, CodingKey { case index_show, pub_time, pub_ts }
+            public init(from decoder: Decoder) throws {
+                let data = try decoder.container(keyedBy: CodingKeys.self)
+                index_show = try? data.decode(String.self, forKey: .index_show)
+                let seconds = (try? data.decode(Int64.self, forKey: .pub_time)) ??
+                    (try? data.decode(Int64.self, forKey: .pub_ts))
+                publishedAt = seconds.flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0)) : nil }
+            }
+        }
         public let season_id: Int64
         public let title: String
         public let cover, progress: String?

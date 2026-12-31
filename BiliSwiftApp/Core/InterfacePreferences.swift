@@ -39,6 +39,12 @@ enum ActionStyle: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+enum FloatingMaterial: String, CaseIterable, Identifiable {
+    case regular = "常规", clear = "清晰"
+    var id: Self { self }
+    var glass: Glass { self == .regular ? .regular : .clear }
+}
+
 enum TimelineMode: String, CaseIterable, Identifiable {
     case controls = "播放条", picture = "画面内"
     var id: Self { self }
@@ -69,6 +75,8 @@ final class InterfacePreferences {
     static let defaultPreview = 1.15
     static let defaultIcons = 1.05
     static let defaultReading = 1.10
+    var haptics: Bool { didSet { defaults.set(haptics, forKey: "ui.haptics") } }
+    var floatingMaterial: FloatingMaterial { didSet { defaults.set(floatingMaterial.rawValue, forKey: "ui.floatingMaterial") } }
     var subtitlesOn: Bool { didSet { defaults.set(subtitlesOn, forKey: "ui.subtitlesOn") } }
     var filterWords: [String] { didSet { defaults.set(filterWords, forKey: "ui.filterWords") } }
     var filterEnabled: Bool { didSet { defaults.set(filterEnabled, forKey: "ui.filterEnabled") } }
@@ -94,7 +102,6 @@ final class InterfacePreferences {
     var playTint: CardPlayTint { didSet { defaults.set(playTint.rawValue, forKey: "ui.playTint") } }
     var actionOpacity: Double { didSet { defaults.set(actionOpacity, forKey: "ui.actionOpacity") } }
     var actionColor: Color { actionStyle == .tinted ? .white : accent.color }
-    var actionGlass: Glass { actionStyle == .tinted ? .regular.tint(accent.color) : .regular }
     var accent: ClientAccent { didSet { defaults.set(accent.rawValue, forKey: "ui.accent") } }
     var corner: ActionCorner { didSet { defaults.set(corner.rawValue, forKey: "ui.corner") } }
     var searchVisible: Bool { didSet { defaults.set(searchVisible, forKey: "ui.search") } }
@@ -106,6 +113,8 @@ final class InterfacePreferences {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        haptics = defaults.object(forKey: "ui.haptics") as? Bool ?? true
+        floatingMaterial = FloatingMaterial(rawValue: defaults.string(forKey: "ui.floatingMaterial") ?? "") ?? .regular
         subtitlesOn = defaults.object(forKey: "ui.subtitlesOn") as? Bool ?? true
         filterWords = defaults.stringArray(forKey: "ui.filterWords") ?? []
         filterEnabled = defaults.bool(forKey: "ui.filterEnabled")
@@ -142,6 +151,8 @@ final class InterfacePreferences {
         transportShape = .play
         timelineMode = .controls
         actionStyle = .clear
+        floatingMaterial = .regular
+        haptics = true
         showShortcuts = true
         previewScale = Self.defaultPreview
         previewIconScale = Self.defaultIcons
@@ -171,6 +182,7 @@ final class InterfacePreferences {
     // Local to loading content. Avoid implicit animations of the window
     // geometry, transport state or the playback clock on a network update.
     static let posterFade = 0.18
+    static var section: Animation? { curve(.spring(duration: 0.34, bounce: 0.105)) }
     static var arrival: Animation? { curve(.easeInOut(duration: 0.28)) }
     static var speed: Double { InterfacePreferences.shared.speed }
     static func duration(_ seconds: Double) -> Double { enabled ? seconds / speed : 0 }

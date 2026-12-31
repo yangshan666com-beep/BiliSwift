@@ -225,9 +225,10 @@ public struct SearchHubView: View {
                 switch selectedType {
                 case .video:
                     LazyVGrid(columns: videoColumns, spacing: 18) {
-                        ForEach(videoResults) { video in
+                        ForEach((videoResults).enumerated(), id: \.element.id) { index, video in
                             VideoCardView(video: video)
                                 .equatable()
+                                .previewArrival(index)
                         }
                     }
                 case .user:
@@ -263,7 +264,7 @@ public struct SearchHubView: View {
                     }
                 case .bangumi, .movie:
                     LazyVStack(spacing: 12) {
-                        ForEach(bangumiResults) { item in
+                        ForEach(bangumiResults.enumerated(), id: \.element.id) { index, item in
                             NavigationLink(value: BiliRoute.bangumi(seasonID: item.seasonID, title: item.title)) {
                                 HStack(spacing: 12) {
                                     BiliAsyncImage(url: item.coverURL, preset: .poster)
@@ -285,6 +286,7 @@ public struct SearchHubView: View {
                                 .background(BiliTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            .previewArrival(index)
                         }
                     }
                 case .live:

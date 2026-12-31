@@ -13,17 +13,54 @@ private struct NativeAVPlayerSurface: NSViewRepresentable {
 
     final class Surface: NSView {
         weak var picture: AVPlayerLayer?
+        weak var owner: BiliPlayerController?
+        var generation = -1
+        var fullscreen = false
         var observation: NSKeyValueObservation?
+        func bind() {
+            guard let owner, owner.isFullscreen == fullscreen, owner.currentSurface === self,
+                  generation == owner.surfaceVersion, let layer, owner.picture.player === owner.player else { return }
+            let next = owner.picture
+            if next.superlayer !== layer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.insertSublayer(next, at: 0)
+                next.frame = bounds
+                CATransaction.commit()
+            }
+            if picture !== next || observation == nil {
+                picture = next
+                observation = next.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor in self?.report() }
+                }
+            }
+        }
+        private func report() {
+            guard let owner, owner.currentSurface === self, let picture,
+                  owner.picture === picture, picture.superlayer === layer, window != nil else { return }
+            owner.setSurfaceReady(picture.isReadyForDisplay, version: generation, fullscreen: fullscreen)
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                bind()
+                Task { @MainActor [weak self] in self?.report() }
+            }
+        }
         var poster: CALayer?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func layout() {
             super.layout()
+            bind()
             guard let picture, picture.superlayer === layer else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             picture.frame = bounds
             poster?.frame = bounds
             CATransaction.commit()
+            if picture.isReadyForDisplay, owner?.isVideoFrameReady == false {
+                Task { @MainActor [weak self] in self?.report() }
+            }
         }
 
         // SwiftUI resets implicit animations when its hosting view changes
@@ -55,35 +92,29 @@ private struct NativeAVPlayerSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> Surface {
         let view = Surface()
         view.wantsLayer = true
-        if !fullscreen { controller.inlineSurface = view }
-        let picture = controller.picture
-        view.picture = picture
-        view.observation = picture.observe(\.isReadyForDisplay, options: [.initial, .new]) {
-            [weak controller, version, fullscreen] _, _ in
-            Task { @MainActor in
-                guard let controller else { return }
-                controller.setSurfaceReady(controller.picture.isReadyForDisplay, version: version, fullscreen: fullscreen)
-            }
-        }
+        view.owner = controller
+        view.fullscreen = fullscreen
+        if fullscreen { controller.cinemaSurface = view } else { controller.inlineSurface = view }
         return view
     }
 
     func updateNSView(_ view: Surface, context: Context) {
-        guard controller.isFullscreen == fullscreen, let picture = view.picture,
+        view.generation = version
+        guard controller.isFullscreen == fullscreen, controller.currentSurface === view,
               let host = view.layer else { return }
-        guard picture.superlayer !== host || (view.poster == nil) != (returnCover == nil) else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if picture.superlayer !== host {
-            host.insertSublayer(picture, at: 0)
-            picture.frame = view.bounds
+        view.bind()
+        if (view.poster == nil) != (returnCover == nil) {
+            view.returnToCard(returnCover, in: host)
         }
-        view.returnToCard(returnCover, in: host)
-        CATransaction.commit()
     }
 
     static func dismantleNSView(_ view: Surface, coordinator: ()) {
         view.observation = nil
+        if let owner = view.owner {
+            if owner.inlineSurface === view { owner.inlineSurface = nil }
+            if owner.cinemaSurface === view { owner.cinemaSurface = nil }
+        }
+        view.owner = nil
         if view.picture?.superlayer === view.layer { view.picture?.removeFromSuperlayer() }
     }
 }
@@ -411,7 +442,6 @@ struct BiliPlayerStageView: View {
                 Color.black
                 NativeAVPlayerSurface(controller: controller, version: controller.surfaceVersion,
                                       fullscreen: isFullscreenPresentation, returnCover: returnCover)
-                    .id(controller.surfaceVersion)
                     .allowsHitTesting(false)
 
                 Color.clear.overlay { poster }
@@ -647,6 +677,24 @@ public struct BiliPlayerControlDock: View {
 
                         Spacer(minLength: 12)
 
+                        if isFullscreenPresentation && !isLive {
+                            let enabled = appStore.danmakuSettings.isEnabled
+                            let toggle = { appStore.danmakuSettings.isEnabled.toggle() }
+                            Button(action: toggle) {
+                                Image(systemName: enabled ? "text.bubble.fill" : "text.bubble")
+                                    .foregroundStyle(enabled ? BiliTheme.pink : iconTint)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 30, height: 30).contentShape(Circle())
+                            }
+#if BILI_TEST
+                            .onAppear { ExperienceCheck.toggleOverlay = toggle }
+                            .onDisappear { ExperienceCheck.toggleOverlay = nil }
+#endif
+                            .help(enabled ? "关闭弹幕" : "开启弹幕")
+                            .accessibilityLabel("弹幕").accessibilityValue(enabled ? "已开启" : "已关闭")
+                            .buttonStyle(BiliTactilePressStyle())
+                            .modifier(GlassControlHoverBackground(cornerRadius: 15, isDarkBackdrop: true))
+                        }
                         TransportOptions(controller: controller, isLive: isLive, fullscreen: isFullscreenPresentation,
                                          onSelectQuality: onSelectQuality)
                         Button {
@@ -1004,8 +1052,7 @@ private struct ClockDrivenScrubberBar: View {
                     Group {
                         if previews {
                             SeekPreview(controller: controller, seconds: sec)
-                                .id(controller.surfaceVersion)
-                        } else {
+                                    } else {
                             Text(BiliFormatters.duration(sec)).monospacedDigit()
                                 .padding(6).glassEffect(in: Capsule())
                         }

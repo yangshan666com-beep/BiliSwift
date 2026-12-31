@@ -23,6 +23,7 @@ public struct VideoDetailView: View {
 
     private enum SectionTab: String, CaseIterable { case overview = "简介", comments = "评论" }
     @State private var section: SectionTab = .overview
+    @State private var folded: CGFloat = 0
     @State private var hasReadComments = false
     @State private var detail: BiliVideoDetail?
     @State private var seededComments: CommentsPage?
@@ -135,6 +136,8 @@ public struct VideoDetailView: View {
     private func watchLayout(_ detail: BiliVideoDetail?) -> some View {
         return GeometryReader { proxy in
             let metrics = WatchLayout(proxy.size)
+            let compact = folded * folded * (3 - 2 * folded)
+            let ratio = 1 - compact * 0.31
             HStack(alignment: .top, spacing: WatchLayout.gap) {
                 VStack(spacing: 8) {
                     BiliVideoPlayerView(
@@ -152,7 +155,14 @@ public struct VideoDetailView: View {
                         }
                     )
                     .fixedSize(horizontal: false, vertical: true)
+                    .scaleEffect(ratio, anchor: .top)
+                    .padding(.bottom, -(1 - ratio) * (metrics.width * 9 / 16 + 118))
                     .layoutPriority(1)
+                    .onChange(of: playerController.wantsPlayback) { _, playing in
+                        if playing && folded > 0 {
+                            withAnimation(BiliMotion.curve(.smooth(duration: 0.27))) { folded = 0 }
+                        }
+                    }
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -167,6 +177,12 @@ public struct VideoDetailView: View {
                     }
                 }
                 .frame(width: metrics.width, height: max(1, proxy.size.height - WatchLayout.top), alignment: .top)
+                .background {
+                    PauseScrollArea(enabled: !playerController.wantsPlayback && playerController.isVideoFrameReady &&
+                        !playerController.isFullscreen && !playerController.scrubbing &&
+                        (heroSession == nil || appStore.hero.phase == .expanded), progress: $folded,
+                        height: metrics.width * 9 / 16 + 118)
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     BiliToolbarSections(label: "视频信息", selection: $section, values: SectionTab.allCases) { $0.rawValue }
                         .padding(.leading, 4)
@@ -183,27 +199,38 @@ public struct VideoDetailView: View {
                             if section == .comments { hasReadComments = true }
                             if isEmbeddedInHero { playerController.inlineSurface?.window?.makeFirstResponder(nil) }
                         }
-                    ZStack(alignment: .topLeading) {
+                    // Two persistent scroll views share one horizontal
+                    // translation. Their text never crossfades on top of
+                    // one another, even if the gesture reverses mid-spring.
+                    HStack(alignment: .top, spacing: 0) {
                         overview(detail)
-                            .offset(x: section == .overview ? 0 : -16)
-                            .opacity(section == .overview ? 1 : 0)
+                            .frame(width: metrics.sidebar)
+                            .clipped()
                             .allowsHitTesting(section == .overview)
                             .accessibilityHidden(section != .overview)
-                        if let detail, hasReadComments {
-                            ScrollView {
+                        // Keep the second scroll surface and its header mounted
+                        // offscreen. A newly inserted AppKit scroll view would
+                        // start at the final x while the author is still leaving.
+                        ScrollView {
+                            if let detail {
                                 CommentSectionView(oid: detail.view.aid, commentType: 1,
-                                    initialPage: seededComments, onOpenUserSpace: onOpenUserSpace)
+                                    initialPage: seededComments, onOpenUserSpace: onOpenUserSpace,
+                                    loadEnabled: hasReadComments || section == .comments)
                                     .padding(.horizontal, 5).padding(.bottom, 16)
                             }
-                            .offset(x: section == .comments ? 0 : 16)
-                            .opacity(section == .comments ? 1 : 0)
-                            .allowsHitTesting(section == .comments)
-                            .disabled(section != .comments)
-                            .accessibilityHidden(section != .comments)
                         }
+                        .frame(width: metrics.sidebar)
+                        .clipped()
+                        .allowsHitTesting(section == .comments)
+                        .disabled(section != .comments)
+                        .accessibilityHidden(section != .comments)
                     }
-                    .animation(BiliMotion.arrival, value: section)
-                    .animation(BiliMotion.arrival, value: hasReadComments && detail != nil)
+                    .frame(width: metrics.sidebar * 2, alignment: .leading)
+                    .geometryGroup()
+                    .offset(x: section == .overview ? 0 : -metrics.sidebar)
+                    .frame(width: metrics.sidebar, alignment: .leading)
+                    .clipped()
+                    .animation(BiliMotion.section, value: section)
                 }
                 .frame(width: metrics.sidebar)
             }
@@ -216,12 +243,14 @@ public struct VideoDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 ownerCard(detail)
+                    .previewArrival((heroSession?.revision ?? 0) > 0 ? 0 : -1)
                 // Keep the author and tab controls mounted while only the
                 // rows below them switch from reserved slots to live data.
                 ZStack(alignment: .topLeading) {
                     if let detail {
                         LazyVStack(alignment: .leading, spacing: 14) {
                             pagesAndSeasonSection(detail)
+                                .previewArrival(1)
                             relatedVideosSection(detail)
                         }
                         .transition(.opacity)
@@ -378,16 +407,24 @@ public struct VideoDetailView: View {
         }
         .padding(12)
         .background(BiliTheme.cardBackground.opacity(0.82), in: RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .animation(BiliMotion.arrival, value: detail != nil)
         .animation(BiliMotion.arrival, value: tripleStatus.isFollowingOwner)
     }
 
     private func ownerLabel(_ detail: BiliVideoDetail?, name: String) -> some View {
-        HStack(spacing: 10) {
-            BiliAsyncImage(url: detail?.view.owner.avatarURL ?? initialVideoCard?.ownerFaceURL,
-                           preset: .avatar, fadeOnLoad: true)
+        HStack(alignment: .top, spacing: 10) {
+            // Keep one clip and one 44-point layout slot through the image
+            // crossfade. The incoming and outgoing layers must share the mask.
+            Circle().fill(.quaternary)
                 .frame(width: 44, height: 44)
+                .overlay {
+                    BiliAsyncImage(url: detail?.view.owner.avatarURL ?? initialVideoCard?.ownerFaceURL,
+                                   preset: .avatar, fadeOnLoad: true) { Color.clear }
+                }
+                .compositingGroup()
                 .clipShape(Circle())
+                .fixedSize()
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
@@ -545,70 +582,13 @@ public struct VideoDetailView: View {
                 Text("已按内容设置过滤相关推荐").introFont(.callout).foregroundStyle(.secondary)
             }
             LazyVStack(spacing: 10) {
-                ForEach(Array(visible)) { item in
-                    Group {
-                        if let onSelectRelatedVideo {
-                            Button {
-                                onSelectRelatedVideo(item)
-                            } label: {
-                                relatedRowContent(item)
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hovering in
-                                if hovering {
-                                    BiliVideoPrefetcher.shared.scheduleHoverPrefetch(video: item, appStore: appStore)
-                                } else {
-                                    BiliVideoPrefetcher.shared.cancelHoverPrefetch(bvid: item.bvid)
-                                }
-                            }
-                        } else {
-                            NavigationLink(value: BiliRoute.video(bvid: item.bvid, cid: item.cid > 0 ? item.cid : nil, title: item.title)) {
-                                relatedRowContent(item)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                ForEach(Array(visible).enumerated(), id: \.element.id) { i, item in
+                    RelatedCard(item: item, select: onSelectRelatedVideo)
+                        .previewArrival(i + 2)
                 }
             }
         }
     }
-
-    private func relatedRowContent(_ item: BiliVideoCard) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            ZStack(alignment: .bottomTrailing) {
-                BiliAsyncImage(url: item.coverURL, preset: .card, fadeOnLoad: true)
-                    .frame(width: 136, height: 82)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                Text(BiliFormatters.duration(item.duration))
-                    .font(.system(size: 10, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3))
-                    .padding(4)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.title)
-                    .introFont(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                Text(item.ownerName)
-                    .introFont(.caption2)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Label(BiliFormatters.compactCount(item.viewCount), systemImage: "play.rectangle")
-                    Label(BiliFormatters.compactCount(item.danmakuCount), systemImage: "text.bubble")
-                }
-                .introFont(.caption2)
-                .foregroundStyle(.tertiary)
-                .labelStyle(CompactIconLabelStyle())
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    // MARK: - Loading & Actions
 
     private func loadAll() async {
         guard !Task.isCancelled else { return }
@@ -624,10 +604,12 @@ public struct VideoDetailView: View {
             if Task.isCancelled && detail == nil { loadedKey = nil }
             else { isLoading = false }
         }
+        let visit = heroSession?.restoring
+        let resume = visit.flatMap { $0.position > 0.05 ? $0.position : nil }
         let early = (initialVideoCard?.aid ?? 0) > 0 && (initialCID ?? 0) > 0
         if early, let card = initialVideoCard, let initialCID, heroSession?.launchedCID != initialCID {
             playerController.playVideo(bvid: card.bvid, aid: card.aid, cid: initialCID,
-                quality: appStore.defaultQuality.rawValue, preferDASH: appStore.preferDASHPlayback, appStore: appStore)
+                quality: appStore.defaultQuality.rawValue, preferDASH: appStore.preferDASHPlayback, appStore: appStore, resumeTime: resume, autoplay: visit?.playing ?? true)
         }
         do {
             let fetched: BiliVideoDetail
@@ -666,7 +648,7 @@ public struct VideoDetailView: View {
             if !early, heroSession?.launchedCID != cid {
                 playerController.playVideo(
                     bvid: fetched.view.bvid, aid: fetched.view.aid, cid: cid,
-                    quality: appStore.defaultQuality.rawValue, preferDASH: appStore.preferDASHPlayback, appStore: appStore)
+                    quality: appStore.defaultQuality.rawValue, preferDASH: appStore.preferDASHPlayback, appStore: appStore, resumeTime: resume, autoplay: visit?.playing ?? true)
             }
             if appStore.isLoggedIn {
                 let status = await appStore.videoService.fetchTripleStatus(
@@ -926,4 +908,93 @@ private struct FavoritePickerSheet: View {
             errorText = error.localizedDescription
         }
     }
+}
+
+private struct RelatedCard: View {
+    @Environment(AppStore.self) private var store
+    let item: BiliVideoCard
+    let select: ((BiliVideoCard) -> Void)?
+    @State private var hover = false
+
+    var body: some View {
+        Group {
+            if let select {
+                Button { select(item) } label: { relatedRowContent(item).contentShape(Rectangle()) }
+            } else {
+                NavigationLink(value: BiliRoute.video(bvid: item.bvid, cid: item.cid > 0 ? item.cid : nil, title: item.title)) {
+                    relatedRowContent(item)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topLeading) {
+            if hover && !item.bvid.isEmpty {
+                SaveForLaterButton(video: item)
+                    .scaleEffect(0.82, anchor: .topTrailing)
+                    .frame(width: 131, alignment: .trailing).padding(.top, 5)
+                    .transition(.opacity)
+            }
+        }
+#if BILI_TEST
+        .background {
+            HeroAnchor { view in
+                ExperienceCheck.relatedProbes[ObjectIdentifier(view)] = (view, $hover)
+            }.allowsHitTesting(false)
+        }
+#endif
+        .onHover { inside in
+            hover = inside
+            if inside { BiliVideoPrefetcher.shared.scheduleHoverPrefetch(video: item, appStore: store) }
+            else { BiliVideoPrefetcher.shared.cancelHoverPrefetch(bvid: item.bvid) }
+        }
+        .onDisappear {
+            if hover { BiliVideoPrefetcher.shared.cancelHoverPrefetch(bvid: item.bvid) }
+            hover = false
+        }
+        .animation(BiliMotion.curve(.interactiveSpring(response: 0.26, dampingFraction: 0.9)), value: hover)
+    }
+    private func relatedRowContent(_ item: BiliVideoCard) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack(alignment: .bottomTrailing) {
+                BiliAsyncImage(url: item.coverURL, preset: .card, fadeOnLoad: true)
+                    .frame(width: 136, height: 82)
+                    .overlay {
+                        if hover {
+                            CardPlayBadge(pressed: false).scaleEffect(0.77)
+                                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                Text(BiliFormatters.duration(item.duration))
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3))
+                    .padding(4)
+            }
+            .scaleEffect(hover ? 1.028 : 1)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title)
+                    .introFont(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Text(item.ownerName)
+                    .introFont(.caption2)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Label(BiliFormatters.compactCount(item.viewCount), systemImage: "play.rectangle")
+                    Label(BiliFormatters.compactCount(item.danmakuCount), systemImage: "text.bubble")
+                }
+                .introFont(.caption2)
+                .foregroundStyle(.tertiary)
+                .labelStyle(CompactIconLabelStyle())
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: - Loading & Actions
+
 }

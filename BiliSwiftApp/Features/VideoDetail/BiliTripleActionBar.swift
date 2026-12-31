@@ -59,9 +59,6 @@ struct BiliTripleActionBar: View {
                 }
             }
             Spacer(minLength: 0)
-            Button(action: submitTriple) { Label("一键三连", systemImage: "sparkles") }
-                .buttonStyle(.glassProminent).tint(BiliTheme.pink)
-                .disabled(busy || pending)
             Button(action: onWatchLater) { Label("稍后再看", systemImage: "clock") }
                 .buttonStyle(.glass)
             if let url = URL(string: "https://www.bilibili.com/video/\(bvid)") {

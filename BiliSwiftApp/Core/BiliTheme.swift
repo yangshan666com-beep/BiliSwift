@@ -72,7 +72,7 @@ struct BiliToolbarSections<Value: Hashable & Sendable>: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 1) {
                 ForEach(values, id: \.self) { value in
-                    Button { selection = value } label: {
+                    Button { withAnimation(BiliMotion.section) { selection = value } } label: {
                         Text(title(value))
                             .headingFont(.system(size: 13, weight: .semibold))
                             .foregroundStyle(value == highlighted ? BiliTheme.pink : Color.primary)
@@ -80,6 +80,13 @@ struct BiliToolbarSections<Value: Hashable & Sendable>: View {
                             .frame(height: 28).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+#if BILI_TEST
+                    .background {
+                        if label == "视频信息" {
+                            HeroAnchor { ExperienceCheck.segmentProbes[title(value)] = $0 }.allowsHitTesting(false)
+                        }
+                    }
+#endif
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinate)) } action: { frames[value] = $0 }
                     .accessibilityAddTraits(value == selection ? .isSelected : [])
                 }
@@ -100,13 +107,18 @@ struct BiliToolbarSections<Value: Hashable & Sendable>: View {
                         .offset(x: x, y: frame.minY)
                         .allowsHitTesting(false)
                         .animation(BiliMotion.curve(.snappy(duration: 0.22)), value: pointer == nil)
-                        .animation(BiliMotion.curve(.interactiveSpring(response: 0.16, dampingFraction: 0.86, blendDuration: 0.04)), value: x)
+                        .animation(pointer == nil ? BiliMotion.section : BiliMotion.curve(.interactiveSpring(response: 0.12, dampingFraction: 0.89, blendDuration: 0.04)), value: x)
                 }
             }
             .glassEffect(.regular.interactive(), in: Capsule())
             .contentShape(Capsule())
+            .onMoveCommand { direction in
+                guard direction == .left || direction == .right, let index = values.firstIndex(of: selection) else { return }
+                let next = index + (direction == .left ? -1 : 1)
+                if values.indices.contains(next) { withAnimation(BiliMotion.section) { selection = values[next] } }
+            }
             .highPriorityGesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .named(ns))
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(ns))
                     .updating($pointer) { value, state, transaction in
                         transaction.disablesAnimations = false
                         state = value.location
@@ -114,7 +126,7 @@ struct BiliToolbarSections<Value: Hashable & Sendable>: View {
                     .onEnded { value in
                         guard (-10...44).contains(value.location.y), let item = nearest(value.location.x),
                               let bounds = frames[item], bounds.insetBy(dx: -12, dy: -14).contains(value.location) else { return }
-                        selection = item
+                        withAnimation(BiliMotion.section) { selection = item }
                     }
             )
             Menu {

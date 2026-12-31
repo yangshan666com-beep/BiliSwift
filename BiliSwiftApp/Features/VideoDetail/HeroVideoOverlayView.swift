@@ -240,7 +240,13 @@ final class HeroPlaybackSession {
     }
     let preparing: Bool
     var revision = 0
-    var previous: [BiliVideoCard] = []
+    struct Visit {
+        let card: BiliVideoCard
+        let position: Double
+        let playing: Bool
+    }
+    var previous: [Visit] = []
+    @ObservationIgnored var restoring: Visit?
     var current: BiliVideoCard
     var space: (mid: Int64, name: String?)?
     init(source: HeroCardSource?, video: BiliVideoCard, rankBadge: Int?, player: BiliPlayerController, preparing: Bool = false) {
@@ -640,7 +646,12 @@ public final class BiliHeroPresentationController: NSObject, NSWindowDelegate, N
         }
         guard !next.bvid.isEmpty, !session.player.isFullscreen else { return }
         if remember {
-            session.previous.append(session.current)
+            let clock = session.player.clock
+            let stamp = clock.seekTarget ?? clock.currentTime
+            session.previous.append(.init(card: session.current,
+                position: stamp.isFinite && stamp > 0 && (clock.duration <= 0 || stamp < clock.duration - 0.25) ? stamp : 0,
+                playing: session.player.wantsPlayback))
+            session.restoring = nil
             if session.previous.count > 100 { session.previous.removeFirst() }
         }
         session.cancelLoad()
@@ -667,7 +678,8 @@ public final class BiliHeroPresentationController: NSObject, NSWindowDelegate, N
             session.player.setPresentationReady(true)
             updateTitle()
         } else if let store = appStore, let previous = session.previous.popLast() {
-            select(previous, in: session, appStore: store, remember: false)
+            session.restoring = previous
+            select(previous.card, in: session, appStore: store, remember: false)
         }
     }
     public func windowShouldClose(_ sender: NSWindow) -> Bool {

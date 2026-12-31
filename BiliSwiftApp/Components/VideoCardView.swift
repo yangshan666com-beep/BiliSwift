@@ -183,7 +183,7 @@ public struct VideoCardView: View, Equatable {
     }
 
     private func openHero() {
-        guard !appStore.searchPresented else { return }
+        guard !appStore.searchPresented || appStore.showingScopedResults else { return }
         appStore.hero.open(video, from: source, rankBadge: rankBadge, appStore: appStore)
     }
 
@@ -193,7 +193,7 @@ public struct VideoCardView: View, Equatable {
     }
 }
 
-private struct SaveForLaterButton: View {
+struct SaveForLaterButton: View {
     let video: BiliVideoCard
     private var bvid: String { video.bvid }
     @Environment(AppStore.self) private var store

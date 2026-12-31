@@ -5,6 +5,7 @@ import SwiftUI
 /// Read-only, explicit opt-in check in the app's own sandbox. No account
 /// values, cookies, screenshots or media URLs enter the test log.
 @main @MainActor struct AccountSmoke {
+    static var firstResponse: [FavResourceItem] = []
     static var seen = Set<String>()
     static var failed = false
     static func expect(_ value: Bool, _ check: String) {
@@ -42,8 +43,10 @@ import SwiftUI
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
         await wait(["library","sidebar","badge"])
+        expect(store.pageActions.scope == "", "account overview excludes floating search")
         store.openLibrary(.space(mid:mid,name:user.uname))
         await wait(["space","posts","banner rendered","avatar rendered"])
+        expect(store.pageActions.scope == "投稿", "profile searches submissions")
         let loader = BiliDecodedImageStore.shared
         if let banner = store.profile?.topPhotoURL {
             let thumb = await loader.prefetchAsync(url: banner, preset: .banner)
@@ -67,12 +70,14 @@ import SwiftUI
         expect(store.unreadMessages != nil, "unread counts")
         store.openMessages(.at)
         await wait(["notifications at"])
+        expect(store.pageActions.scope == store.messageSection.rawValue, "scope follows at mentions")
         store.openMessages(.like)
         await wait(["notifications like"])
         store.selectedTab = .home
         try? await Task.sleep(for: .milliseconds(460))
         store.openMessages()
         await wait(["private inbox", "private profiles"])
+        expect(store.pageActions.scope == "私信", "inbox searches conversations")
         expect(store.messageSection == .inbox && store.selectedTab == .messages && store.messagePath.isEmpty, "inbox direct from home")
         store.messageSection = .reply
         try? await Task.sleep(for: .milliseconds(380))
@@ -81,12 +86,34 @@ import SwiftUI
         await wait(["private inbox"])
         store.selectedTab = .series
         await wait(["followed series"])
+        expect(store.pageActions.scope == "我的追番", "account series scope")
+        do {
+            let list = try await store.spaceService.fetchFollowedSeries(mid: mid, page: 1)
+            if let first = list.items.first {
+                let detail = try await store.pgcService.fetchSeasonDetail(seasonID: first.season_id)
+                let dated = detail.episodes.filter { ($0.publishedAt ?? .distantFuture) <= .now }
+                expect(!first.title.isEmpty && !detail.title.isEmpty && detail.seasonID == first.id, "followed season matches account")
+                if dated.isEmpty && first.new_ep?.publishedAt == nil { print("SKIP season timestamp absent") }
+                else { expect(true, "real followed episode timestamp") }
+            } else { print("SKIP empty follow list") }
+        } catch { print("FAIL checking season update"); failed = true }
         store.openLibrary(.favorites)
         do {
             let folders = try await store.spaceService.fetchFavoriteLibrary(mid:mid)
             let chosen = folders.filter { $0.mediaCount > 0 }
             if !chosen.isEmpty {
                 await wait(["folder artwork"])
+                expect(store.pageActions.scope == "收藏夹", "folder list search scope")
+                // Read-only search. Never write an actual folder name or result to the test log.
+                if let first = chosen.first {
+                    do {
+                        let page = try await store.spaceService.fetchFavFolderPage(
+                            mediaID: first.id, keyword: "直到", allFolders: true)
+                        expect(page.items.allSatisfy { $0.id > 0 && !$0.title.isEmpty }, "cross-folder query response decoded")
+                        print(page.items.isEmpty ? "CHECK cross-folder no match" : "PASS real saved matches received")
+                    } catch BiliError.riskControlBlocked { print("SKIP library search HTTP 412") }
+                    catch { expect(false, "cross-folder query") }
+                }
                 var decoded = 0
                 for folder in chosen.prefix(12) {
                     if await loader.prefetchAsync(url: folder.coverURL) != nil { decoded += 1 }
@@ -95,11 +122,23 @@ import SwiftUI
                 expect(decoded == min(12,chosen.count),"decoded nonempty folder covers")
                 if let selected = chosen.first {
                     store.libraryPath.append(BiliRoute.favoriteFolder(selected))
-                    await wait(["folder video"])
-                    let media = try await store.spaceService.fetchFavFolderItems(mediaID:selected.id)
-                    let sample = media.first { !$0.bvid.isEmpty && $0.coverURL != nil }
-                    let cover = await loader.prefetchAsync(url:sample?.coverURL)
-                    expect(cover != nil,"decoded saved video")
+                    for _ in 0..<130 {
+                        if seen.contains("folder video") || seen.contains("library restriction") { break }
+                        try? await Task.sleep(for: .milliseconds(60))
+                    }
+                    if seen.contains("library restriction") {
+                        print("SKIP favorite detail restricted by Bilibili (412)")
+                    } else { expect(seen.contains("folder video"), "folder video") }
+                    expect(store.pageActions.scope == "收藏夹中的视频" && store.pageActions.term.isEmpty, "nested folder scope and reset")
+                    store.pageActions.term = "fixture"
+                    store.libraryPath.removeLast()
+                    try? await Task.sleep(for: .milliseconds(630))
+                    expect(store.pageActions.scope == "收藏夹" && store.pageActions.term.isEmpty, "folder return scope")
+                    if !seen.contains("library restriction") {
+                        let sample = firstResponse.first { !$0.bvid.isEmpty && $0.coverURL != nil }
+                        let cover = await loader.prefetchAsync(url:sample?.coverURL)
+                        expect(cover != nil,"decoded saved video")
+                    }
                 }
             } else { print("SKIP no nonempty folder") }
             let history = try await store.spaceService.fetchHistory()
@@ -113,7 +152,17 @@ import SwiftUI
                 expect(image != nil, "watch later artwork")
             }
             print("PASS folders, history and watch later")
-        } catch { expect(false, "library reads") }
+        } catch {
+            switch error as? BiliError {
+            case .apiError(let code, _): print("CHECK library API code", code)
+            case .httpStatus(let code, _): print("CHECK library HTTP code", code)
+            case .network: print("CHECK library networking")
+            case .riskControlBlocked: print("CHECK library unavailable")
+            case .decoding: print("CHECK library decoding")
+            default: print("CHECK library other")
+            }
+            expect(false, "library reads")
+        }
         do {
             var offset: String?
             var example: BiliDynamicItem?

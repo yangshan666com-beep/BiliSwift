@@ -36,9 +36,10 @@ public struct PopularView: View {
                         .padding(.top, 60)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(videos) { video in
+                        ForEach((appStore.pageActions.matches(videos) { $0.title + $0.ownerName }).enumerated(), id: \.element.id) { index, video in
                             VideoCardView(video: video)
                                 .equatable()
+                                .previewArrival(index)
                                 .onAppear {
                                     if mode == .hot && video.id == videos.last?.id {
                                         Task { await loadMoreHot() }
@@ -89,7 +90,7 @@ public struct PopularView: View {
                 }
             }
         }
-        .pageRefresh { await loadCurrentMode() }
+        .pageRefresh(mode.rawValue) { await loadCurrentMode() }
         .task(id: mode) {
             videos = []
             await loadCurrentMode()

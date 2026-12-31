@@ -157,6 +157,68 @@ public struct BiliSearchService: Sendable {
     }
 
     public func searchBangumi(keyword: String, type: BiliSearchType = .bangumi, page: Int = 1) async throws -> [SearchBangumiItem] {
+        let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+        let direct = try await mediaPage(term, type: type, page: page)
+        try Task.checkCancellation()
+        guard page == 1, type == .bangumi,
+              let prefix = Self.seriesPrefix(term, results: direct) else { return direct }
+        // An imprecise subtitle can return another season, not an empty page.
+        // Ask for the series once. Only closely matching real titles can join.
+        do {
+            let other = try await mediaPage(prefix, type: type, page: 1)
+            try Task.checkCancellation()
+            return Self.rankSeasons(term, direct: direct, related: other)
+        } catch {
+            try Task.checkCancellation()
+            if direct.isEmpty { throw error }
+            return direct
+        }
+    }
+
+    private static func normalizedTitle(_ text: String) -> String {
+        String(text.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+
+    static func seriesPrefix(_ term: String, results: [SearchBangumiItem]) -> String? {
+        let key = normalizedTitle(term)
+        guard (6...48).contains(key.count), key.prefix(4).allSatisfy({ $0.unicodeScalars.first?.properties.isIdeographic == true }),
+              !results.contains(where: { normalizedTitle($0.title).contains(key) }) else { return nil }
+        return String(key.prefix(4))
+    }
+
+    static func rankSeasons(_ term: String, direct: [SearchBangumiItem],
+                            related: [SearchBangumiItem]) -> [SearchBangumiItem] {
+        let key = Array(normalizedTitle(term))
+        let prefix = String(key.prefix(4))
+        // Minimum edit distance to a title prefix. Audio/version labels after
+        // a matching subtitle are free. Preserve server order for equal scores.
+        func distance(_ title: String) -> Int {
+            var prior = Array(0...key.count)
+            var best = key.count
+            for ch in normalizedTitle(title).prefix(key.count * 2) {
+                var next = [prior[0] + 1]
+                for (i, wanted) in key.enumerated() {
+                    next.append(min(prior[i + 1] + 1, next[i] + 1, prior[i] + (wanted == ch ? 0 : 1)))
+                }
+                best = min(best, next[key.count])
+                prior = next
+            }
+            return best
+        }
+        var seen: Set<Int64> = []
+        let matches = (direct + related).enumerated().compactMap { index, item -> (Int, Int, SearchBangumiItem)? in
+            guard seen.insert(item.seasonID).inserted else { return nil }
+            let score = distance(item.title)
+            guard index < direct.count || (normalizedTitle(item.title).hasPrefix(prefix)
+                && score <= min(3, max(1, key.count / 3))) else { return nil }
+            let shared = zip(key, normalizedTitle(item.title)).prefix { $0 == $1 }.count
+            return (score * (key.count + 1) - shared, index, item)
+        }
+        return matches.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { $0.2 }
+    }
+
+    private func mediaPage(_ keyword: String, type: BiliSearchType, page: Int) async throws -> [SearchBangumiItem] {
         struct Resp: Decodable, Sendable {
             struct MediaScore: Decodable, Sendable {
                 let score: Double?
@@ -175,6 +237,21 @@ public struct BiliSearchService: Sendable {
             let result: [Item]?
         }
 
+        struct Combined: Decodable, Sendable {
+            struct Group: Decodable, Sendable {
+                let result_type: String?
+                let data: [Resp.Item]?
+                enum CodingKeys: String, CodingKey { case result_type, data }
+                init(from decoder: Decoder) throws {
+                    let keys = try decoder.container(keyedBy: CodingKeys.self)
+                    result_type = try keys.decodeIfPresent(String.self, forKey: .result_type)
+                    if result_type == BiliSearchType.bangumi.rawValue || result_type == BiliSearchType.movie.rawValue {
+                        data = try? keys.decode([Resp.Item].self, forKey: .data)
+                    } else { data = nil }
+                }
+            }
+            let result: [Group]?
+        }
         let payload: Resp = try await client.requestData(
             urlString: "https://api.bilibili.com/x/web-interface/wbi/search/type",
             params: [
@@ -186,8 +263,18 @@ public struct BiliSearchService: Sendable {
             referer: "https://search.bilibili.com/"
         )
 
-        return (payload.result ?? []).compactMap { item in
-            guard let sid = item.season_id else { return nil }
+        var rows = payload.result ?? []
+        if page == 1 && !rows.contains(where: { ($0.season_id ?? 0) > 0 }) {
+            try Task.checkCancellation()
+            let all: Combined = try await client.requestData(
+                urlString: "https://api.bilibili.com/x/web-interface/wbi/search/all/v2",
+                params: ["keyword": keyword, "page": "1"], useWBI: true,
+                referer: "https://search.bilibili.com/")
+            rows = all.result?.first { $0.result_type == type.rawValue }?.data ?? []
+        }
+        var seen = Set<Int64>()
+        return rows.compactMap { item in
+            guard let sid = item.season_id, sid > 0, seen.insert(sid).inserted else { return nil }
             return SearchBangumiItem(
                 seasonID: sid,
                 mediaID: item.media_id ?? 0,

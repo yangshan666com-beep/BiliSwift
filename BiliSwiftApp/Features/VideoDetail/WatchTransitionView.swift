@@ -175,7 +175,9 @@ import SwiftUI
         let rect = open ? end : start
         clip.bounds = CGRect(origin: .zero, size: rect.size)
         clip.position = CGPoint(x: rect.midX, y: rect.midY)
-        clip.cornerRadius = open ? 24 : 11
+        // AppKit's normal unified, titled window has a much tighter
+        // continuous corner than the 24pt card sheet used previously.
+        clip.cornerRadius = open ? 16 : 11
         rim.bounds = clip.bounds
         rim.position = clip.position
         rim.cornerRadius = clip.cornerRadius

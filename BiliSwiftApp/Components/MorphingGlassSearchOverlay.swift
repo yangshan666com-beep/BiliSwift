@@ -7,10 +7,11 @@ public struct MorphingGlassSearchOverlay: View {
 
     public let onCommitSearch: (String) -> Void
 
-    @Namespace private var searchGlassNS
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let ui = InterfacePreferences.shared
+    private var scope: String? { appStore.pageActions.scope }
+    private var showsSearch: Bool { ui.searchVisible && scope != "" }
     private var isExpanded: Bool { appStore.searchPresented }
     @State private var query = ""
     @State private var suggestions: [String] = []
@@ -29,10 +30,10 @@ public struct MorphingGlassSearchOverlay: View {
             let inset = side / 2 + 22
             let x = ui.corner.leftAligned ? inset : max(inset, proxy.size.width - inset)
             let step = side + 10
-            let base = ui.corner.topAligned ? inset + step * (ui.searchVisible ? 2 : 1) : max(inset, proxy.size.height - inset)
-            let bottomTool = base - (ui.searchVisible ? step : 0)
+            let base = ui.corner.topAligned ? inset + step * (showsSearch ? 2 : 1) : max(inset, proxy.size.height - inset)
+            let bottomTool = base - (showsSearch ? step : 0)
             ZStack(alignment: .topLeading) {
-                if !isExpanded {
+                Group {
                     tool("arrow.up.to.line", "回到顶部", side: side) {
                         appStore.pageActions.toTop(in: appStore.hero.host?.window)
                     }.position(x: x, y: bottomTool - step)
@@ -42,7 +43,10 @@ public struct MorphingGlassSearchOverlay: View {
                         appStore.pageActions.refresh()
                     }.position(x: x, y: bottomTool)
                 }
-                if isExpanded {
+                .modifier(RailVisibility(expansion: isExpanded ? 1 : 0))
+                .allowsHitTesting(!isExpanded)
+                .accessibilityHidden(isExpanded)
+                if isExpanded && !appStore.showingScopedResults {
                     // Crossfade the native material with the unfiltered view.
                     // Dimming stays independent, even with blur turned off.
                     Color.black.opacity(scheme == .dark ? 0.43 : 0.30)
@@ -52,13 +56,14 @@ public struct MorphingGlassSearchOverlay: View {
                         .onHover { if $0 { appStore.endCardHover() } }
                         .onTapGesture { collapse() }
                         .transition(.opacity)
-                    dropdownPanel
-                        .frame(width: width)
-                        .offset(x: midX - width / 2, y: 76)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                    if scope == nil {
+                        dropdownPanel
+                            .frame(width: width)
+                            .offset(x: midX - width / 2, y: 76)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                    }
                 }
-                GlassEffectContainer(spacing: 8) {
-                    ZStack(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
                         HStack(spacing: 10) {
                             Button {
                                 if isExpanded { isInputFocused = true } else { expand() }
@@ -74,7 +79,7 @@ public struct MorphingGlassSearchOverlay: View {
                             .accessibilityLabel("搜索")
                             .help("搜索 (⌘K)")
                             if isExpanded {
-                                TextField("搜索视频、BV 号、UP 主、番剧或直播", text: $query)
+                                TextField(scope.map { "搜索\($0)" } ?? "搜索视频、BV 号、UP 主、番剧或直播", text: $query)
                                     .textFieldStyle(.plain)
                                     .focusEffectDisabled()
                                     .focused($isInputFocused)
@@ -90,22 +95,12 @@ public struct MorphingGlassSearchOverlay: View {
                         }
                         .padding(.horizontal, isExpanded ? 16 : 0)
                         .frame(width: isExpanded ? width : side, height: isExpanded ? 48 : side)
-                        .background {
-                            // Keep a single material and animate the pigment
-                            // with the same geometry transaction as the field.
-                            Capsule().fill(ui.accent.color)
-                                .opacity(!isExpanded && ui.actionStyle == .tinted ? 0.96 : 0)
-                            Capsule().fill(BiliTheme.groupedBackground).opacity(isExpanded ? 0.56 : 0)
-                        }
-                        .clipShape(Capsule())
-                        .glassEffect(.regular, in: Capsule())
-                        .glassEffectID("searchMorph", in: searchGlassNS)
-                        .shadow(color: floatingShadow.opacity(isExpanded ? 0 : 1), radius: 7, y: 3)
-                        .modifier(FloatingButtonHover(symbol: "magnifyingglass", disabled: isExpanded || !ui.searchVisible))
+                        .modifier(FloatingGlass(expansion: isExpanded ? 1 : 0))
+                        .modifier(FloatingButtonHover(symbol: "magnifyingglass", disabled: isExpanded || !showsSearch))
                         .position(x: isExpanded ? midX : x, y: isExpanded ? 40 : base)
-                        .opacity(isExpanded ? 1 : (ui.searchVisible ? ui.actionOpacity : 0))
-                        .allowsHitTesting(ui.searchVisible || isExpanded)
-                        .accessibilityHidden(!ui.searchVisible && !isExpanded)
+                        .opacity(isExpanded ? 1 : (showsSearch ? ui.actionOpacity : 0))
+                        .allowsHitTesting(showsSearch || isExpanded)
+                        .accessibilityHidden(!showsSearch && !isExpanded)
                         if isExpanded {
                             Button(action: collapse) {
                                 Image(systemName: "xmark")
@@ -114,25 +109,47 @@ public struct MorphingGlassSearchOverlay: View {
                             }
                             .buttonStyle(.plain)
                             .glassEffect(.regular.interactive(), in: Circle())
-                            .glassEffectID("searchClose", in: searchGlassNS)
                             .keyboardShortcut(.escape, modifiers: [])
                             .position(x: midX + width / 2 + 34, y: 40)
                             .transition(.opacity)
                         }
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
+        .onChange(of: appStore.pageActions.activeID) {
+            query = ""
+            appStore.searchPresented = false
+        }
+        .onChange(of: scope) { query = "" }
+        .onChange(of: query) { _, input in
+            guard isExpanded, scope != nil else { return }
+            let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            let actions = appStore.pageActions
+            guard actions.term != term else { return }
+            if actions.term.isEmpty { actions.toTop(in: appStore.hero.host?.window, animated: false) }
+            actions.term = term
+        }
+        .onChange(of: appStore.pageActions.term) { _, value in
+            // Never replace the field editor's composing text or trailing spaces.
+            if scope != nil && !isExpanded { query = value }
+        }
+        .onChange(of: isExpanded) {
+            if scope != nil { query = appStore.pageActions.term }
+        }
+        .animation(BiliMotion.curve(.smooth(duration: 0.18)), value: appStore.showingScopedResults)
+#if BILI_TEST
+        .onAppear { ExperienceCheck.scopedQuery = $query }
+#endif
         .task(id: isExpanded) {
-            if isExpanded && hotItems.isEmpty {
+            if scope == nil && isExpanded && hotItems.isEmpty {
                 hotItems = (try? await appStore.searchService.fetchHotSearch()) ?? []
             }
         }
         .task(id: isExpanded ? query : "") {
             let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isExpanded, !text.isEmpty else { suggestions = []; return }
+            guard scope == nil, isExpanded, !text.isEmpty else { suggestions = []; return }
             do {
                 try await Task.sleep(for: .milliseconds(150))
                 let values = try await appStore.searchService.fetchSuggestions(term: text)
@@ -143,7 +160,6 @@ public struct MorphingGlassSearchOverlay: View {
         }
     }
 
-    private var floatingShadow: Color { .black.opacity(scheme == .dark ? 0.36 : 0.16) }
 
     private func tool(_ symbol: String, _ label: String, side: CGFloat, busy: Bool = false,
                       action: @escaping () -> Void) -> some View {
@@ -159,8 +175,7 @@ public struct MorphingGlassSearchOverlay: View {
         .disabled(busy)
         .buttonStyle(.plain)
         .focusable(false)
-        .glassEffect(ui.actionGlass.interactive(), in: Circle())
-        .shadow(color: floatingShadow, radius: 7, y: 3)
+        .modifier(FloatingGlass())
         .opacity(ui.actionOpacity)
         .modifier(FloatingButtonHover(symbol: symbol, disabled: busy))
         .accessibilityLabel(label)
@@ -282,9 +297,28 @@ public struct MorphingGlassSearchOverlay: View {
     private func submit(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if scope != nil {
+            appStore.pageActions.term = trimmed
+            collapse()
+            appStore.pageActions.toTop(in: appStore.hero.host?.window)
+            return
+        }
         appStore.addSearchHistory(trimmed)
         collapse()
         onCommitSearch(trimmed)
+    }
+}
+
+/// Keep the siblings mounted while the search field is open. They can
+/// reappear only when its trailing end has cleared both hit targets.
+private struct RailVisibility: ViewModifier, Animatable {
+    nonisolated var expansion: Double
+    nonisolated var animatableData: Double {
+        get { expansion }
+        set { expansion = newValue }
+    }
+    func body(content: Content) -> some View {
+        content.opacity(1 - min(1, max(0, expansion / 0.046)))
     }
 }
 
@@ -309,5 +343,30 @@ private struct FloatingButtonHover: ViewModifier {
                 store.hoverFloatingControl(symbol, inside: false)
                 inside = false
             }
+    }
+}
+
+/// All three controls use the same single interactive surface. The search
+/// capsule changes its layout and tint in place, without a second glass ID
+/// or an additional shadow. A square capsule is an exact circle.
+struct FloatingGlass: ViewModifier, Animatable {
+    nonisolated var expansion: Double = 0
+    let style: ActionStyle?
+    let material: FloatingMaterial?
+    init(expansion: Double = 0, style: ActionStyle? = nil, material: FloatingMaterial? = nil) {
+        self.expansion = expansion
+        self.style = style
+        self.material = material
+    }
+    nonisolated var animatableData: Double {
+        get { expansion }
+        set { expansion = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let ui = InterfacePreferences.shared
+        let base = (material ?? ui.floatingMaterial).glass
+        let amount = (style ?? ui.actionStyle) == .tinted ? 1 - min(1, max(0, expansion)) : 0
+        content.glassEffect(base.tint(ui.accent.color.opacity(amount)).interactive(), in: Capsule())
     }
 }

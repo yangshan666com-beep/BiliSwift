@@ -40,9 +40,10 @@ public struct RankingView: View {
                         .padding(.top, 60)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(Array(videos.enumerated()), id: \.element.id) { index, video in
+                        ForEach(appStore.pageActions.matches(Array(videos.enumerated())) { $0.element.title + $0.element.ownerName }, id: \.element.id) { index, video in
                             VideoCardView(video: video, rankBadge: index + 1)
                                 .equatable()
+                                .previewArrival(index)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -77,7 +78,7 @@ public struct RankingView: View {
                 }
             }
         }
-        .pageRefresh { await loadRanking() }
+        .pageRefresh(selectedPartition.name) { await loadRanking() }
         .task(id: selectedPartition.id) {
             videos = []
             await loadRanking()

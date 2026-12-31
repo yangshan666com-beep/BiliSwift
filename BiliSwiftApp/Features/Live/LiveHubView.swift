@@ -41,7 +41,7 @@ public struct LiveHubView: View {
                         .padding(.top, 60)
                 } else {
                     LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(rooms) { room in
+                        ForEach(appStore.pageActions.matches(rooms) { $0.title + $0.uname }) { room in
                             NavigationLink(value: BiliRoute.live(room: room)) {
                                 liveCard(room)
                             }
@@ -67,7 +67,7 @@ public struct LiveHubView: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        .pageRefresh { await load() }
+        .pageRefresh(selectedArea.name) { await load() }
         .task(id: selectedArea.id) {
             await load()
         }
@@ -201,7 +201,7 @@ public struct LiveRoomView: View {
         }
         .background(BiliTheme.ambientCanvas)
         .navigationTitle(room?.uname ?? titleHint ?? "直播间")
-        .pageRefresh { await loadLiveStream() }
+        .pageRefresh("") { await loadLiveStream() }
         .task(id: roomID) {
             await loadLiveStream()
         }

@@ -121,6 +121,7 @@ public struct BiliPGCService: Sendable {
                 let long_title: String?
                 let cover: String?
                 let badge: String?
+                let pub_time: Int64?
             }
             let season_id: Int64
             let title: String?
@@ -156,7 +157,8 @@ public struct BiliPGCService: Sendable {
                     title: $0.title ?? "",
                     longTitle: $0.long_title ?? "",
                     coverURL: BiliURLNormalizer.normalize($0.cover),
-                    badge: $0.badge
+                    badge: $0.badge,
+                    publishedAt: $0.pub_time.flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0)) : nil }
                 )
             }
         )

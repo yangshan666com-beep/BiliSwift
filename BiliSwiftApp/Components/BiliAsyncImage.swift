@@ -224,12 +224,28 @@ public struct BiliAspectImage: View {
 private actor BiliImagePrefetchGate {
     static let shared = BiliImagePrefetchGate()
     private var work: [URL: Task<CGImage?, Never>] = [:]
+    private var pending: [CheckedContinuation<Void, Never>] = []
+
+    private func complete(_ url: URL) {
+        work[url] = nil
+        completeWaitingCell()
+    }
+    // A resumed cell can have disappeared or become a cache hit. Pass the
+    // vacant slot along in both cases, without starting more network work.
+    private func completeWaitingCell() {
+        if work.count < 6 && !pending.isEmpty { pending.removeFirst().resume() }
+    }
 
     func image(_ url: URL, original: URL, maxPixelSize: CGFloat) async -> CGImage? {
         let store = BiliDecodedImageStore.shared
-        if let image = store.cgImage(for: url) { return image }
-        if let task = work[url] { return await task.value }
-        let task = Task.detached(priority: .userInitiated) { () -> CGImage? in
+        while true {
+            guard !Task.isCancelled else { completeWaitingCell(); return nil }
+            if let image = store.cgImage(for: url) { completeWaitingCell(); return image }
+            if let task = work[url] { completeWaitingCell(); return await task.value }
+            if work.count < 6 { break }
+            await withCheckedContinuation { pending.append($0) }
+        }
+        let task = Task.detached(priority: maxPixelSize == 640 ? .utility : .userInitiated) { () -> CGImage? in
             // The CDN may not offer the requested rendition. Retry the original
             // once and cache the downsampled result under this preset only.
             for candidate in url == original ? [url] : [url, original] {
@@ -242,7 +258,7 @@ private actor BiliImagePrefetchGate {
             return nil
         }
         work[url] = task
-        defer { work[url] = nil }
+        defer { complete(url) }
         return await task.value
     }
 }

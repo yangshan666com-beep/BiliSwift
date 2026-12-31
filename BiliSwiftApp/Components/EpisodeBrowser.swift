@@ -8,6 +8,7 @@ struct EpisodeBrowser<Item: Identifiable, Row: View>: View {
     let items: [Item]
     let selection: Item.ID?
     let height: CGFloat
+    var previews: Binding<Bool>? = nil
     @ViewBuilder var row: (Item, Int, Bool) -> Row
     @State private var group = 0
     private let perGroup = 40
@@ -23,7 +24,13 @@ struct EpisodeBrowser<Item: Identifiable, Row: View>: View {
         let end = min(items.count, start + perGroup)
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                Text(title).introFont(.headline).lineLimit(1).help(title)
+                if let previews {
+                    BiliToolbarSections(label: "选集类型", selection: previews, values: [false, true]) {
+                        $0 ? "预告" : "正片"
+                    }
+                } else {
+                    Text(title).introFont(.headline).lineLimit(1).help(title)
+                }
                 Spacer(minLength: 0)
                 Text("\(items.count) 集").introFont(.caption).foregroundStyle(.secondary)
                 if pages > 1 {
@@ -44,9 +51,14 @@ struct EpisodeBrowser<Item: Identifiable, Row: View>: View {
                         withAnimation(BiliMotion.curve(.snappy)) { proxy.scrollTo(current, anchor: .center) }
                     } label: {
                         Label("定位当前 · \(current + 1) / \(items.count)", systemImage: "scope")
-                            .introFont(.caption.weight(.medium)).foregroundStyle(BiliTheme.pink)
+                            .introFont(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12).frame(minHeight: 27)
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.glass).controlSize(.small)
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .frame(maxWidth: .infinity)
                 }
                 ScrollView {
                     LazyVStack(spacing: 3) {
@@ -58,6 +70,11 @@ struct EpisodeBrowser<Item: Identifiable, Row: View>: View {
                     .padding(.trailing, 4)
                 }
                 .frame(height: min(height, CGFloat(end - start) * 48))
+                .onChange(of: items.first?.id) {
+                    let target = current ?? 0
+                    group = target / perGroup
+                    if !items.isEmpty { proxy.scrollTo(target, anchor: current == nil ? .top : .center) }
+                }
                 .onChange(of: selection, initial: true) { _, _ in
                     if let current {
                         group = current / perGroup
@@ -73,12 +90,6 @@ struct EpisodeBrowser<Item: Identifiable, Row: View>: View {
         }
         .padding(12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.clear)
-                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(.horizontal, 6).offset(y: 5).allowsHitTesting(false)
-        }
-        .padding(.bottom, 5)
     }
 }
 
@@ -98,6 +109,7 @@ struct EpisodeLabel: View {
                 .foregroundStyle(selected ? Color.white : Color.primary)
                 .background(selected ? BiliTheme.pink : Color.secondary.opacity(0.10), in: Capsule())
             Text(title).introFont(.subheadline.weight(selected ? .semibold : .regular)).lineLimit(2)
+                .foregroundStyle(Color(nsColor: .labelColor))
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let info, !info.isEmpty {
                 Text(info).introFont(.caption2.monospacedDigit()).lineLimit(1).foregroundStyle(.secondary)
@@ -107,12 +119,13 @@ struct EpisodeLabel: View {
                 .foregroundStyle(selected ? BiliTheme.pink : .secondary)
         }
         .foregroundStyle(selected ? BiliTheme.pink : .primary)
-        .padding(.horizontal, 7)
-        .frame(minHeight: 45)
+        .padding(.leading, 7).padding(.trailing, 12)
+        .padding(.vertical, 3).frame(minHeight: 45)
         .background {
             if selected {
-                RoundedRectangle(cornerRadius: 12).fill(.clear)
-                    .glassEffect(.regular.tint(BiliTheme.pink.opacity(0.18)), in: RoundedRectangle(cornerRadius: 12))
+                Capsule().fill(BiliTheme.pink.opacity(0.14))
+                    .glassEffect(.regular.tint(BiliTheme.pink.opacity(0.12)), in: Capsule())
+                    .allowsHitTesting(false)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }

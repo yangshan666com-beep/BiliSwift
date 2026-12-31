@@ -34,6 +34,13 @@ def measure(name):
               f"median {median(intervals):.2f}ms, p95 {intervals[math.ceil(.95*len(intervals))-1]:.2f}ms, "
               f"max {max(intervals):.2f}ms")
 
+    widths = [line.split()[-1] for _, line in events if line.startswith("wheel start")]
+    if widths:
+        for width in widths:
+            start = after("wheel start " + width)
+            sample(start, after("wheel end " + width, start), f"{width}pt AppKit wheel")
+        return
+
     for _, line in events:
         if line.startswith("grid width"):
             print(line)

@@ -36,9 +36,10 @@ public struct PartitionBrowseView: View {
                         .padding(.top, 60)
                 } else {
                     LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(videos) { video in
+                        ForEach((appStore.pageActions.matches(videos) { $0.title + $0.ownerName }).enumerated(), id: \.element.id) { index, video in
                             VideoCardView(video: video)
                                 .equatable()
+                                .previewArrival(index)
                                 .onAppear {
                                     if video.id == videos.last?.id {
                                         Task { await loadMore() }
@@ -84,7 +85,7 @@ public struct PartitionBrowseView: View {
                 }
             }
         }
-        .pageRefresh { await loadInitial() }
+        .pageRefresh(selectedPartition.name) { await loadInitial() }
         .task(id: selectedPartition.id) {
             await loadInitial()
         }

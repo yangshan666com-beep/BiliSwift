@@ -163,6 +163,7 @@ public struct BangumiEpisode: Identifiable, Sendable, Hashable {
     public let longTitle: String
     public let coverURL: URL?
     public let badge: String?
+    public let publishedAt: Date?
     public var id: Int64 { epID }
 
     public var displayTitle: String {

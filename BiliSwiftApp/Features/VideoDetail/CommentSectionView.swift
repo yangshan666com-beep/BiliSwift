@@ -9,6 +9,7 @@ public struct CommentSectionView: View {
     public let oid: Int64
     public let commentType: Int
     public let initialPage: CommentsPage?
+    private let loadEnabled: Bool
     public let onOpenUserSpace: ((Int64, String?) -> Void)?
 
     @State private var sortMode: CommentSortMode = .hot
@@ -31,13 +32,15 @@ public struct CommentSectionView: View {
         oid: Int64,
         commentType: Int = 1,
         initialPage: CommentsPage? = nil,
-        onOpenUserSpace: ((Int64, String?) -> Void)? = nil
+        onOpenUserSpace: ((Int64, String?) -> Void)? = nil,
+        loadEnabled: Bool = true
     ) {
+        self.loadEnabled = loadEnabled
         self.oid = oid
         self.commentType = commentType
         self.initialPage = initialPage
         self.onOpenUserSpace = onOpenUserSpace
-        if let initialPage {
+        if loadEnabled, let initialPage {
             _totalCount = State(initialValue: initialPage.totalCount)
             _pinned = State(initialValue: initialPage.pinnedReplies)
             _comments = State(initialValue: initialPage.replies)
@@ -123,7 +126,8 @@ public struct CommentSectionView: View {
                     .padding(.vertical, 8)
             }
         }
-        .task(id: "\(oid)-\(sortMode.rawValue)") {
+        .task(id: "\(oid)-\(sortMode.rawValue)-\(loadEnabled)") {
+            guard loadEnabled else { return }
             if sortMode == .hot && seededOID == oid {
                 return
             }
@@ -144,7 +148,7 @@ public struct CommentSectionView: View {
             }
         }
         .onChange(of: initialPage?.totalCount) { _, _ in
-            if sortMode == .hot, comments.isEmpty, let initialPage {
+            if loadEnabled, sortMode == .hot, comments.isEmpty, let initialPage {
                 withAnimation(BiliMotion.curve(.easeOut(duration: 0.24))) {
                     totalCount = initialPage.totalCount
                     pinned = initialPage.pinnedReplies

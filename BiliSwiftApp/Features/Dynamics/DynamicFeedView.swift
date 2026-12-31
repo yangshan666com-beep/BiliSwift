@@ -43,7 +43,7 @@ public struct DynamicFeedView: View {
                                 .padding(.top, 40)
                         } else {
                             LazyVStack(spacing: 14) {
-                                ForEach(items) { item in
+                                ForEach(appStore.pageActions.matches(items) { $0.authorName + $0.text }) { item in
                                     dynamicCard(item)
                                         .onAppear {
                                             if item.id == items.last?.id && hasMore {
@@ -78,7 +78,7 @@ public struct DynamicFeedView: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
-        .pageRefresh {
+        .pageRefresh(filter.title) {
             if appStore.isLoggedIn { await loadInitial() }
             else { await appStore.refreshAccountState() }
         }
@@ -127,7 +127,7 @@ public struct DynamicFeedView: View {
                                     Circle()
                                         .fill(BiliTheme.pink)
                                         .frame(width: 10, height: 10)
-                                        .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                                        .overlay(Circle().strokeBorder(.white, lineWidth: 1))
                                 }
                             }
                             Text(up.name)

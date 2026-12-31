@@ -22,6 +22,11 @@ struct BiliSwiftApp: App {
                         if main.isMiniaturized { main.deminiaturize(nil) }
                         main.makeKeyAndOrderFront(nil)
                     }
+                    if appStore.pageActions.activeID == nil || appStore.pageActions.scope == "" ||
+                        (appStore.selectedTab == .library && appStore.libraryPath.isEmpty) {
+                        appStore.selectedTab = .search
+                        return
+                    }
                     appStore.endCardHover()
                     withAnimation(BiliMotion.curve(.spring(duration: 0.46, bounce: 0.045))) {
                         appStore.searchPresented = true

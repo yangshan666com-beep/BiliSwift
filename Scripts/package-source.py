@@ -21,7 +21,7 @@ fixed = [
     "BiliSwiftApp/Assets.xcassets/AccentColor.colorset/Contents.json",
     "Scripts/build-release.sh", "Scripts/package-source.py",
 ]
-# BiliLevel*.imageset are local-only resources. LevelBadge supports a text fallback.
+# Level and wordmark image sets are local only. Both have native text fallbacks.
 paths = {root / path for path in fixed}
 for base in ("BiliSwiftApp", "Packages/BiliCore/Sources", "Packages/BiliCore/Tests"):
     paths.update((root / base).rglob("*.swift"))

@@ -12,7 +12,10 @@ public struct RootTabView: View {
     /// Keep deep links available when the corresponding shortcut is hidden.
     private var tabs: [TabID] {
         let selected = appStore.selectedTab
-        return sidebar.visible + (sidebar.hidden.contains(selected) ? [selected] : [])
+        var result = sidebar.visible
+        if appStore.screenings.sessionVisible && !result.contains(.screenings) { result.append(.screenings) }
+        if !result.contains(selected) { result.append(selected) }
+        return result
     }
 
     private func path(for tab: TabID) -> Binding<NavigationPath> {
@@ -32,8 +35,15 @@ public struct RootTabView: View {
         TabView(selection: $store.selectedTab) {
             ForEach(tabs) { tab in
                 Tab(value: tab) {
-                    biliNavigationStack(path: path(for: tab)) {
-                        page(tab)
+                    // The sidebar keeps inactive tab hosts alive. Only one host
+                    // may register a destination for BiliRoute, otherwise an
+                    // inactive stack can claim a link from the visible page.
+                    if store.selectedTab == tab {
+                        biliNavigationStack(tab: tab, path: path(for: tab)) {
+                            page(tab)
+                        }
+                        .id(tab)
+                        .environment(\.browsingTab, tab)
                     }
                 } label: {
                     Label(tab.item.title, systemImage: tab.item.icon)
@@ -62,18 +72,35 @@ public struct RootTabView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .onChange(of: sidebar.visible, initial: true) { _, visible in
-            if !visible.contains(appStore.selectedTab) { appStore.selectedTab = visible.first ?? .home }
+            let temporary = appStore.selectedTab == .screenings && appStore.screenings.sessionVisible
+            if !temporary && !visible.contains(appStore.selectedTab) { appStore.selectedTab = visible.first ?? .home }
         }
         .biliFont(.body)
         .tint(BiliTheme.pink)
         .overlay {
-            MorphingGlassSearchOverlay { query in
-                appStore.externalSearchTrigger = query
-                appStore.selectedTab = .search
+            if !(store.selectedTab == .library && store.libraryPath.isEmpty), store.pageActions.activeID != nil {
+                MorphingGlassSearchOverlay { query in
+                    appStore.externalSearchTrigger = query
+                    appStore.selectedTab = .search
+                }
             }
         }
 
         .background { HeroAnchor { appStore.hero.host = $0 }.allowsHitTesting(false) }
+#if BILI_TEST
+        .onChange(of: paths.mapValues(\.count)) { _, values in
+            if CommandLine.arguments.contains("lookups") {
+                ExperienceCheck.note("paths \(values.map { "\($0.key.rawValue)=\($0.value)" })")
+                ExperienceCheck.currentPath = path(for: store.selectedTab)
+            }
+        }
+#endif
+        .onChange(of: path(for: appStore.selectedTab).wrappedValue.count) {
+            // A push can destroy and recreate the overlay in one transaction.
+            // Clear the source editor even if it misses the activeID change.
+            appStore.searchPresented = false
+            appStore.pageActions.term = ""
+        }
         .onChange(of: appStore.selectedTab) {
             appStore.endCardHover()
             appStore.searchPresented = false
@@ -84,16 +111,22 @@ public struct RootTabView: View {
                 .allowsHitTesting(false)
         }
         .overlay {
-            if let notice = store.screenings.presented, InterfacePreferences.shared.screeningsEnabled,
+            if let notice = store.screenings.inspected {
+                ScreeningAlert(notice: notice, row: nil, count: tabs.count, manual: true)
+                    .id(notice.id).transition(.identity)
+            } else if let notice = store.screenings.presented, InterfacePreferences.shared.screeningsEnabled,
                appStore.hero.phase == .idle, !store.searchPresented, !store.showLoginSheet,
-               !BiliPlayerController.hasActiveItem, store.selectedTab != .screenings {
-                ScreeningAlert(notice: notice)
-                    .transition(.scale(scale: 0.94, anchor: .center).combined(with: .opacity))
+               !BiliPlayerController.hasActiveItem, store.selectedTab == .home, path(for: .home).wrappedValue.isEmpty {
+                ScreeningAlert(notice: notice, row: tabs.firstIndex(of: .screenings), count: tabs.count)
+                    .id(notice.id)
+                    .transition(.identity)
             }
         }
-        .animation(BiliMotion.curve(.smooth(duration: 0.38, extraBounce: 0.045)), value: store.screenings.presented?.id)
         .task(id: InterfacePreferences.shared.screeningsEnabled) {
             guard InterfacePreferences.shared.screeningsEnabled else { store.screenings.presented = nil; return }
+#if BILI_TEST
+            if CommandLine.arguments.contains("events") { return }
+#endif
             while !Task.isCancelled {
                 await store.screenings.refresh(using: store.dynamicService)
                 do { try await Task.sleep(for: .seconds(900)) } catch { break }
@@ -143,16 +176,16 @@ public struct RootTabView: View {
 
     @ViewBuilder
     private func biliNavigationStack<Content: View>(
-        path: Binding<NavigationPath>,
+        tab: TabID, path: Binding<NavigationPath>,
         @ViewBuilder content: () -> Content
     ) -> some View {
         NavigationStack(path: path) {
-            destinationWrapped(content)
+            destinationWrapped(content, tab: tab)
         }
     }
 
     @ViewBuilder
-    private func destinationWrapped<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private func destinationWrapped<Content: View>(@ViewBuilder _ content: () -> Content, tab: TabID) -> some View {
         content()
             .toolbar {
                 if path(for: appStore.selectedTab).wrappedValue.isEmpty {
@@ -179,35 +212,43 @@ public struct RootTabView: View {
                 }
             }
             .navigationDestination(for: BiliRoute.self) { route in
-                switch route {
-                case .video(let bvid, let cid, let title):
-                    VideoDetailView(bvid: bvid, initialCID: cid, initialTitle: title)
-                case .space(let mid, let name):
-                    UserSpaceView(mid: mid, initialName: name)
-                case .bangumi(let seasonID, let title):
-                    BangumiDetailView(seasonID: seasonID, initialTitle: title)
-                case .live(let room):
-                    LiveRoomView(roomID: room.roomID, room: room, titleHint: room.title)
-                case .liveRoomID(let roomID, let title):
-                    LiveRoomView(roomID: roomID, room: nil, titleHint: title)
-                case .favoriteFolder(let folder):
-                    FavoriteFolderDetailView(folder: folder)
-                case .history:
-                    HistoryView()
-                case .watchLater:
-                    WatchLaterView()
-                case .favorites:
-                    FavoritesView()
-                case .following:
-                    FollowingView()
-                case .messages:
-                    MessagesView()
-                case .inbox:
-                    MessagesView().onAppear { appStore.messageSection = .inbox }
-                case .conversation(let talker, let name, let owner):
-                    ConversationView(talker: talker, name: name, owner: owner)
+                Group {
+                    destination(route)
                 }
+                .environment(\.browsingTab, tab)
+                .environment(\.browsingDepth, max(1, path(for: tab).wrappedValue.count))
             }
+    }
+
+    @ViewBuilder private func destination(_ route: BiliRoute) -> some View {
+        switch route {
+        case .video(let bvid, let cid, let title):
+            VideoDetailView(bvid: bvid, initialCID: cid, initialTitle: title)
+        case .space(let mid, let name):
+            UserSpaceView(mid: mid, initialName: name)
+        case .bangumi(let seasonID, let title):
+            BangumiDetailView(seasonID: seasonID, initialTitle: title)
+        case .live(let room):
+            LiveRoomView(roomID: room.roomID, room: room, titleHint: room.title)
+        case .liveRoomID(let roomID, let title):
+            LiveRoomView(roomID: roomID, room: nil, titleHint: title)
+        case .favoriteFolder(let folder):
+            FavoriteFolderDetailView(folder: folder)
+        case .history:
+            HistoryView()
+        case .watchLater:
+            WatchLaterView()
+        case .favorites:
+            FavoritesView()
+        case .following:
+            FollowingView()
+        case .messages:
+            MessagesView()
+        case .inbox:
+            MessagesView().onAppear { appStore.messageSection = .inbox }
+        case .conversation(let talker, let name, let owner):
+            ConversationView(talker: talker, name: name, owner: owner)
+        }
     }
 }
 

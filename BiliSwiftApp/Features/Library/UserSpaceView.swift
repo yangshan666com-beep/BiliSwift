@@ -23,6 +23,7 @@ public struct UserSpaceView: View {
         }
     }
 
+    @Environment(\.browsingTab) private var browsingTab
     @Environment(AppStore.self) private var appStore
 
     public let mid: Int64
@@ -79,12 +80,8 @@ public struct UserSpaceView: View {
                 }
 
                 HStack(spacing: 12) {
-                    Picker("空间标签", selection: $selectedTab) {
-                        ForEach(SpaceTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    BiliToolbarSections(label: "空间标签", selection: $selectedTab, values: SpaceTab.allCases) { $0.rawValue }
+                        .fixedSize()
                     Spacer(minLength: 4)
                     if selectedTab == .videos {
                         Picker("排序", selection: $videoSort) {
@@ -100,9 +97,10 @@ public struct UserSpaceView: View {
                 if selectedTab == .videos {
 
                     LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(videos) { video in
+                        ForEach((browsingTab == nil ? videos : appStore.pageActions.matches(videos) { $0.title + $0.ownerName }).enumerated(), id: \.element.id) { index, video in
                             VideoCardView(video: video)
                                 .equatable()
+                                .previewArrival(index)
                                 .onAppear {
                                     if canLoadMore && video.id == videos.last?.id {
                                         Task { await loadContent(append: true) }
@@ -113,7 +111,7 @@ public struct UserSpaceView: View {
                     .padding(.horizontal, 20)
                 } else {
                     LazyVStack(spacing: 12) {
-                        ForEach(dynamics) { dyn in
+                        ForEach(browsingTab == nil ? dynamics : appStore.pageActions.matches(dynamics) { $0.text + $0.authorName }) { dyn in
                             DynamicPostBody(item: dyn, showAuthor: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
@@ -152,7 +150,7 @@ public struct UserSpaceView: View {
         .background(alignment: .top) { BiliTheme.pink.opacity(0.06) }
         .navigationTitle(info?.name ?? initialName ?? "UP主空间")
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .pageRefresh {
+        .pageRefresh(selectedTab == .videos ? "投稿" : "动态") {
             async let header: Void = loadHeader()
             await loadContent()
             await header
@@ -170,7 +168,7 @@ public struct UserSpaceView: View {
                 BiliAsyncImage(url: info?.avatarURL ?? (isMine ? appStore.currentUser?.avatarURL : nil), preset: .avatar, fadeOnLoad: true)
                     .frame(width: 76, height: 76)
                     .clipShape(Circle())
-                    .overlay(Circle().stroke(BiliTheme.cardBackground, lineWidth: 3))
+                    .overlay(Circle().strokeBorder(BiliTheme.cardBackground, lineWidth: 1.5))
                     .offset(y: -4)
 
                 VStack(alignment: .leading, spacing: 4) {

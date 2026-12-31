@@ -28,16 +28,33 @@ public struct BangumiHubView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 14),
-        count: 6
-    )
+    @State private var results: [SearchBangumiItem] = []
+    @State private var resolved: Lookup?
+    @State private var failure: String?
+    @State private var generation = 0
+    @State private var retry = 0
+
+    private struct Lookup: Equatable {
+        let category: Category
+        let term: String
+        let retry: Int
+    }
+    private var request: Lookup {
+        let actions = appStore.pageActions
+        let term = actions.scope == category.title && appStore.selectedTab == .bangumi ? actions.term : ""
+        return Lookup(category: category, term: term, retry: retry)
+    }
+    private let columns = [GridItem(.adaptive(minimum: 130, maximum: 210), spacing: 14, alignment: .top)]
 
     public init() {}
 
     public var body: some View {
+        let lookup = request
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if !lookup.term.isEmpty {
+                    searchResults(lookup)
+                } else {
                 // Release Timeline for Anime & Guochuang
                 if (category == .anime || category == .guochuang) && !timelineDays.isEmpty {
                     timelineSection
@@ -54,11 +71,12 @@ public struct BangumiHubView: View {
                             .padding(.top, 40)
                     } else {
                         LazyVGrid(columns: columns, spacing: 14) {
-                            ForEach(catalog) { item in
+                            ForEach(catalog.enumerated(), id: \.element.id) { i, item in
                                 NavigationLink(value: BiliRoute.bangumi(seasonID: item.seasonID, title: item.title)) {
                                     bangumiCard(item)
                                 }
                                 .buttonStyle(.plain)
+                                .previewArrival(i)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -70,7 +88,9 @@ public struct BangumiHubView: View {
                         .frame(maxWidth: .infinity)
                         .padding()
                 }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 12)
             .padding(.bottom, 24)
         }
@@ -83,10 +103,68 @@ public struct BangumiHubView: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        .pageRefresh { await load() }
+        .pageRefresh(category.title, remote: true) {
+            if request.term.isEmpty { await load() } else { retry &+= 1 }
+        }
+        .task(id: lookup) {
+            guard !lookup.term.isEmpty else { resolved = nil; return }
+            do {
+                try await Task.sleep(for: .milliseconds(245))
+                let kind: BiliSearchType = lookup.category == .anime || lookup.category == .guochuang ? .bangumi : .movie
+                let rows = try await appStore.searchService.searchBangumi(keyword: lookup.term, type: kind)
+                guard !Task.isCancelled, lookup == request else { return }
+                results = rows
+                failure = nil
+#if BILI_TEST
+                ExperienceCheck.seasonMatches = rows.map(\.seasonID)
+                ExperienceCheck.note("PGC results \(rows.count)")
+#endif
+            } catch {
+                guard !Task.isCancelled, lookup == request else { return }
+                failure = error.localizedDescription
+            }
+            resolved = lookup
+        }
         .task(id: category.rawValue) {
+            catalog = []
+            timelineDays = []
             await load()
         }
+    }
+
+    private func searchResults(_ lookup: Lookup) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(lookup.category.title) · \(lookup.term)").biliFont(.title3.bold()).lineLimit(2)
+            if resolved != lookup {
+                ProgressView("正在搜索…").frame(maxWidth: .infinity, minHeight: 115)
+            } else if let failure {
+                ContentUnavailableView {
+                    Label("搜索失败", systemImage: "wifi.exclamationmark")
+                } description: { Text(failure) } actions: {
+                    Button("重试") { retry &+= 1 }
+                }
+            } else if results.isEmpty {
+                ContentUnavailableView.search(text: lookup.term)
+            } else {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(results.enumerated(), id: \.element.id) { i, item in
+                        NavigationLink(value: BiliRoute.bangumi(seasonID: item.seasonID, title: item.title)) {
+                            bangumiCard(item)
+                        }
+                        .buttonStyle(.plain)
+#if BILI_TEST
+                        .background {
+                            if i == 0 {
+                                HeroAnchor { ExperienceCheck.seasonResult = $0 }.allowsHitTesting(false)
+                            }
+                        }
+#endif
+                        .previewArrival(i)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
     }
 
     private var timelineSection: some View {
@@ -118,7 +196,7 @@ public struct BangumiHubView: View {
             if let activeDay = timelineDays.first(where: { $0.date == selectedDate }) ?? timelineDays.first {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(activeDay.episodes) { ep in
+                        ForEach(appStore.pageActions.matches(activeDay.episodes) { $0.title + $0.pubIndex }) { ep in
                             NavigationLink(value: BiliRoute.bangumi(seasonID: ep.seasonID, title: ep.title)) {
                                 HStack(spacing: 10) {
                                     BiliAsyncImage(url: ep.coverURL, preset: .avatar)
@@ -183,18 +261,25 @@ public struct BangumiHubView: View {
     }
 
     private func load() async {
+        generation &+= 1
+        let ticket = generation
+        let target = category
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if ticket == generation { isLoading = false } }
         do {
-            if category == .anime || category == .guochuang {
-                timelineDays = (try? await appStore.pgcService.fetchTimeline(types: category.rawValue)) ?? []
-                selectedDate = timelineDays.first(where: \.isToday)?.date ?? timelineDays.first?.date ?? ""
-            } else {
-                timelineDays = []
-            }
-            catalog = try await appStore.pgcService.fetchSeasonIndex(seasonType: category.rawValue)
+            let days: [BangumiTimelineDay]
+            if target == .anime || target == .guochuang {
+                days = (try? await appStore.pgcService.fetchTimeline(types: target.rawValue)) ?? []
+            } else { days = [] }
+            try Task.checkCancellation()
+            let rows = try await appStore.pgcService.fetchSeasonIndex(seasonType: target.rawValue)
+            guard !Task.isCancelled, ticket == generation, target == category else { return }
+            timelineDays = days
+            selectedDate = days.first(where: \.isToday)?.date ?? days.first?.date ?? ""
+            catalog = rows
         } catch {
+            guard !Task.isCancelled, ticket == generation, target == category else { return }
             errorMessage = error.localizedDescription
         }
     }

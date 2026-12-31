@@ -45,11 +45,16 @@ if [[ "${3:-windows}" == interface ]]; then
   capture Hover home 18
   capture Pink reactions 18
   capture Browse discovery 30
+  capture Wheel wheel 44
   capture Footer sidebarcheck 14
-  capture Screenings events 26
+  capture Screenings events 32
+  capture Lookups lookups 24
+  capture Folders folders 29
   capture Native samples 38
 else
   capture GeometryScreen geometry 36
+  capture Paused edge 26
+  capture Segments tabs 26
   capture Trail history 50
   capture SpaceScreen full 42
   capture Green green 22

@@ -22,7 +22,17 @@ import SwiftUI
 }
 @main struct ExperienceScene: App {
     @NSApplicationDelegateAdaptor(CheckDelegate.self) private var delegate
-    @State private var store = AppStore(apiClient: BiliAPIClient(cookieStore: BiliCookieStore(persistent: false)))
+    @State private var store: AppStore = {
+        let cookies = BiliCookieStore(persistent: false)
+        if CommandLine.arguments.contains("folders") {
+            let session = URLSessionConfiguration.ephemeral
+            session.protocolClasses = [FolderFixture.self]
+            let result = AppStore(apiClient: BiliAPIClient(cookieStore: cookies, configuration: session))
+            result.selectedTab = .library
+            return result
+        }
+        return AppStore(apiClient: BiliAPIClient(cookieStore: cookies))
+    }()
     var body: some Scene {
         Window("BiliSwift", id: "check") {
             RootTabView().environment(store).tint(BiliTheme.pink)
@@ -49,6 +59,17 @@ import SwiftUI
     static var homeColumnCount = 0
     static var searchText: Binding<String>?
     static var matches: [String] = []
+    static var toggleOverlay: (() -> Void)?
+    static var closePoster: (() -> Void)?
+    static var openPoster: ((ScreeningNotice) -> Void)?
+    static var scopedQuery: Binding<String>?
+    static var seasonMatches: [Int64] = []
+    static weak var seasonResult: NSView?
+    static var openedSeason: Int64?
+    static var displayedEpisodes = 0
+    static var previewGroup: Binding<Bool>?
+    static var currentPath: Binding<NavigationPath>?
+    static var favoriteSearch: (Bool, String, Int)?
     static var hoverControls: [String: Binding<Bool>] = [:]
     static var showOptions: ((String) -> Void)?
     // Ready for 'open -g' when the desktop is in use. Never use this mode
@@ -58,6 +79,8 @@ import SwiftUI
     static var failures = 0
     static var departure: CGRect?
     static var flightCount = 0
+    static var segmentProbes: [String: NSView] = [:]
+    static var relatedProbes: [ObjectIdentifier: (NSView, Binding<Bool>)] = [:]
     static var commentsTab: Binding<Bool>?
     static func attach(source: HeroCardSource, video: BiliVideoCard, hover: @escaping (Bool)->Void, open: @escaping ()->Void) {
         detach(source)
@@ -172,6 +195,8 @@ import SwiftUI
         ui.filterEnabled = true
         ui.transportShape = .television
         check(ui.playShape == .television, "transport did not change stage")
+        ui.floatingMaterial = .clear
+        ui.haptics = false
         ui.timelineMode = .picture
         ui.homeSearch = .centered
         ui.showShortcuts = false
@@ -189,6 +214,7 @@ import SwiftUI
         ui.videoAppearance = .dark
         let stored = InterfacePreferences(defaults: defaults)
         check(!stored.subtitlesOn && stored.hidePromotion && stored.filterWords == ["短剧"] && stored.filterEnabled, "filters and subtitles persisted")
+        check(stored.floatingMaterial == .clear && !stored.haptics, "glass and haptic choices persisted")
         check(stored.homeSearch == .centered, "persist centered home search")
         check(stored.transportShape == .television && stored.timelineMode == .picture && !stored.showShortcuts, "persist transport timeline shortcuts")
         check(stored.previewScale == 0.90 && stored.previewIconScale == 1.15 && stored.headingScale == 1.10 &&
@@ -205,6 +231,19 @@ import SwiftUI
         check(next.visible.first == .home, "reset sidebar")
         stored.restoreDefaults()
         let clean = InterfacePreferences(defaults: defaults)
+        check(clean.haptics && clean.floatingMaterial == .regular, "restore regular glass and haptics")
+        let feedback = StepFeedback()
+        let prefs = InterfacePreferences.shared
+        let old = prefs.haptics
+        prefs.haptics = true
+        check(!feedback.move(value: 1, step: 1), "no automatic feedback")
+        feedback.begin(value: 0, step: 1)
+        check(feedback.move(value: 1, step: 1, now: 1) && !feedback.move(value: 1, step: 1, now: 2), "step change only")
+        check(!feedback.move(value: 2, step: 1, now: 1.02) && feedback.move(value: 3, step: 1, now: 1.08), "feedback throttled")
+        prefs.haptics = false
+        check(!feedback.move(value: 4, step: 1, now: 2), "mute feedback")
+        feedback.end()
+        prefs.haptics = old
         check(clean.previewScale == 1.15 && clean.previewIconScale == 1.05 && clean.introScale == 1.1 && clean.commentScale == 1.1 &&
               !clean.subtitlesOn && clean.filterWords == ["短剧"], "reset appearance leaves content untouched")
         check(clean.videoAppearance == .match && clean.actionOpacity == 1 && clean.actionStyle == .clear &&
@@ -306,6 +345,10 @@ import SwiftUI
         if !background { NSApp.activate() }
         preferences()
         store.hero.measurement = { key, value in note("measure \(key) \(String(format:"%.2f",value))") }
+        if CommandLine.arguments.contains("folders") {
+            await folders(store)
+            finish()
+        }
         guard await until(11000, { cards.count >= 4 && store.hero.host?.window != nil }),
               let main = store.hero.host?.window, let content = main.contentView else {
             check(false,"feed load"); exit(2)
@@ -324,6 +367,67 @@ import SwiftUI
             store.appearance = "system"
             finish()
         }
+        if CommandLine.arguments.contains("lookups") {
+            let actions = store.pageActions
+            store.appearance = "light"
+            check(NSImage(named: "HomeWordmark") != nil || NSImage(named: "BiliLevel6") == nil, "toolbar wordmark or source fallback")
+            await wait(480)
+            store.selectedTab = .bangumi
+            check(await until { actions.scope == "番剧" && scopedQuery != nil }, "bangumi scope")
+            await wait(1000)
+            withAnimation(BiliMotion.curve(.spring(duration: 0.46, bounce: 0.045))) { store.searchPresented = true }
+            await wait(650)
+            scopedQuery?.wrappedValue = "柯南"
+            await wait(280)
+            let term = "明日方舟焰曙黎明"
+            scopedQuery?.wrappedValue = "明日方舟"
+            await wait(65)
+            scopedQuery?.wrappedValue = term
+            note("live term entered, no submit")
+            check(await until(9000) { seasonMatches.first == 102042 && seasonResult?.window != nil },
+                  "intended season first using user spelling")
+            await wait(1150)
+            check(actions.term == term && store.searchPresented && seasonMatches.prefix(2).contains(102041), "dubbing result and no stale response")
+            if let v = seasonResult, let w = v.window {
+                let point = v.convert(CGPoint(x:v.bounds.midX,y:v.bounds.midY), to:nil)
+                note("activate live result \(point)")
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1) { NSApp.sendEvent(e) }
+                }
+            }
+            check(await until(6500) { openedSeason == 102042 && actions.scope == "选集" && !store.searchPresented },
+                  "open real episode browser directly from live search")
+            note("season screen scope \(actions.scope ?? "-") episodes \(displayedEpisodes) editor \(store.searchPresented)")
+            check(displayedEpisodes > 0 && actions.term.isEmpty, "episode list is visible without inherited filter")
+            await wait(1400)
+            store.appearance = "dark"
+            await wait(1600)
+            let count = displayedEpisodes
+            if let group = previewGroup {
+                check(count == 10, "ten main episodes separated from previews")
+                withAnimation(BiliMotion.section) { group.wrappedValue = true }
+                check(await until { displayedEpisodes > 0 && displayedEpisodes != count }, "trailer group visible")
+                await wait(710)
+                withAnimation(BiliMotion.section) { group.wrappedValue = false }
+                check(await until { displayedEpisodes == count }, "return to main episodes")
+                await wait(620)
+            } else { note("SKIP no trailer group") }
+            let before = currentPath?.wrappedValue.count ?? 0
+            check(before == 1, "one entry on the bangumi navigation stack")
+            if before > 0 {
+                currentPath?.wrappedValue.removeLast()
+                check(await until { actions.scope == "番剧" && actions.term.isEmpty && !store.searchPresented },
+                      "back restores bangumi scope")
+                await wait(750)
+                store.selectedTab = .home
+                await wait(900)
+                check(actions.scope == nil && cards.count >= 4, "home path unaffected by episode navigation")
+            }
+            store.appearance = "system"
+            finish()
+        }
         if CommandLine.arguments.contains("events") {
             let ui = InterfacePreferences.shared
             ui.restoreDefaults()
@@ -332,24 +436,63 @@ import SwiftUI
             await wait(800)
             check(await until(10000) { !screen.rows.isEmpty }, "official announcements fetched")
             await wait(850)
-            store.selectedTab = .home
-            await wait(540)
-            if let example = screen.rows.first(where: { $0.poster != nil }) {
-                ui.screeningsEnabled = true
-                // Show an actual historical post as a manual presentation test.
+            if let report = screen.rows.first(where: { $0.title.contains("神奇数字马戏团") })
+                ?? screen.rows.first(where: { $0.isReport && $0.poster != nil }) {
                 for scheme in ["light", "dark"] {
                     store.appearance = scheme
-                    await wait(440)
-                    note("sample event " + scheme)
-                    screen.presented = example
-                    await wait(1600)
-                    screen.mark(example)
-                    check(screen.presented == nil && screen.read.contains(example.id), "close and mark read")
-                    await wait(580)
+                    await wait(370)
+                    closePoster = nil
+                    note("inspect official report \(scheme)")
+                    openPoster?(report)
+                    check(await until(5000) { closePoster != nil && screen.inspected?.id == report.id }, "manual report")
+                    await wait(1050)
+                    closePoster?()
+                    check(await until { screen.inspected == nil }, "dismiss manual report")
+                    await wait(380)
                 }
-            }
+            } else { note("SKIP no public report with poster") }
+            store.selectedTab = .home
+            await wait(540)
+            if let example = screen.rows.first(where: { $0.poster != nil && !$0.isReport && $0.publishedAt != nil }),
+               let publication = example.publishedAt {
+                let now = publication.addingTimeInterval(60)
+                let snapshot = screen.rows
+                ui.screeningsEnabled = true
+                _ = await BiliDecodedImageStore.shared.prefetchAsync(url: example.poster, preset: .original)
+                let original = SidebarLayout.shared.draft
+                for (scheme,pinned,animate) in [("light",false,true),("dark",true,true),("light",false,false)] {
+                    var draft = original
+                    draft.show(.screenings, pinned)
+                    SidebarLayout.shared.apply(draft)
+                    screen.baseline(excluding: example)
+                    store.appearance = scheme
+                    ui.animate = animate
+                    await wait(650)
+                    closePoster = nil
+                    note("simulate historical trigger \(scheme) pinned=\(pinned) animate=\(animate)")
+                    screen.accept(snapshot, alerts: true, now: now)
+                    check(screen.sessionVisible && screen.presented == example, "historical trigger yields session shortcut")
+                    check(await until(2800) { closePoster != nil }, "poster mounted")
+                    await wait(1250)
+                    closePoster?()
+                    check(await until { screen.presented == nil && screen.read.contains(example.id) }, "close and mark read")
+                    screen.accept(snapshot, alerts: true, now: now)
+                    check(screen.presented == nil && screen.sessionVisible && SidebarLayout.shared.visible.contains(.screenings) == pinned, "dedupe and preserve pin")
+                    await wait(520)
+                }
+                screen.baseline(excluding: example)
+                screen.accept(snapshot, alerts: false, now: now)
+                check(!screen.sessionVisible && screen.presented == nil, "disabled reminders")
+                ui.animate = true
+                SidebarLayout.shared.apply(original)
+                closePoster = nil
+            } else { note("SKIP no qualifying poster") }
             ui.screeningsEnabled = false
             store.appearance = "system"
+            finish()
+        }
+        if CommandLine.arguments.contains("wheel") || CommandLine.arguments.contains("paced") {
+            await wheel(store, main, content)
             finish()
         }
         if CommandLine.arguments.contains("discovery") {
@@ -546,8 +689,9 @@ import SwiftUI
         let green = CommandLine.arguments.contains("green")
         let full = CommandLine.arguments.contains("full") || CommandLine.arguments.contains("transport") || green
         let history = CommandLine.arguments.contains("history")
+        let tabs = CommandLine.arguments.contains("tabs")
         let edge = CommandLine.arguments.contains("edge")
-        for i in 0..<(recordsGeometry ? 6 : ((full || edge || controlTest || appearance || history) ? 1 : 3)) {
+        for i in 0..<(recordsGeometry ? 6 : ((full || edge || tabs || controlTest || appearance || history) ? 1 : 3)) {
             if focus {
                 store.appearance = i % 2 == 1 ? "light" : "dark"
                 await wait(410)
@@ -623,6 +767,7 @@ import SwiftUI
             }
             if focus, let w = player.inlineSurface?.window {
                 if recordsGeometry {
+                    await wait(470) // Keep the native corners still through the handoff.
                     let area = main.screen!.visibleFrame
                     if i == 1 || i == 3 {
                         w.setContentSize(NSSize(width: i == 1 ? 880 : 1030, height: i == 1 ? 555 : 655))
@@ -773,7 +918,7 @@ import SwiftUI
             }
             if controlTest {
                 let controls = FullscreenControls()
-                let p = NSPoint(x: 75, y: 120)
+                let p = NSPoint(x: 75, y: 80)
                 controls.begin(player)
                 controls.pointerMoved(to: .zero)
                 controls.revealDock(for: player)
@@ -800,6 +945,21 @@ import SwiftUI
                 let key = store.hero.handleWindowKey
                 check(key(49,false,w) && !player.wantsPlayback && player.player.rate == 0, "space pauses immediately")
                 check(key(49,true,w) && !player.wantsPlayback, "held space does not repeat")
+                await wait(410)
+                if let root = w.contentView, let fold = find(root, PauseScrollArea.Area.self) {
+                    let item = player.player.currentItem
+                    let before = player.clock.currentTime
+                    note("fold open")
+                    for _ in 0..<18 { _ = fold.scroll(by: 18, y: 90); await wait(12) }
+                    await wait(520)
+                    check(fold.config?.progress == 1 && player.attachedPicture, "paused fold compact")
+                    for delta in [-65, 25, -120, 40, -220] { _ = fold.scroll(by: CGFloat(delta), y: 90); await wait(42) }
+                    await wait(450)
+                    check(fold.config?.progress == 0, "fold restored")
+                    _ = fold.scroll(by: 270, y: 150)
+                    await wait(390)
+                    check(item === player.player.currentItem && abs(before-player.clock.currentTime)<0.15 && !player.wantsPlayback, "paused fold retained timeline")
+                } else { check(false,"missing fold target") }
                 check(commentsTab?.wrappedValue == false, "opens on overview")
                 commentsTab?.wrappedValue = true
                 await wait(850)
@@ -814,6 +974,10 @@ import SwiftUI
                 await wait(360)
                 check(commentsTab?.wrappedValue == false && !(w.firstResponder is NSTextView), "return to overview releases focus")
                 check(key(49,false,w) && player.wantsPlayback, "space resumes")
+                await wait(425)
+                if let root = w.contentView, let fold = find(root, PauseScrollArea.Area.self) {
+                    check(fold.config?.progress == 0 && !fold.scroll(by: 200,y:20), "resume expands and ignores playback scroll")
+                }
                 let base = w.frame
                 w.setFrameOrigin(NSPoint(x:base.minX + 30, y:base.minY - 22))
                 await wait(180)
@@ -824,29 +988,59 @@ import SwiftUI
                 w.setFrame(base,display:true)
                 await wait(480)
             }
+            if tabs, let owner = player.inlineSurface?.window {
+                await verifyTabs(owner, store, player)
+            }
             if history, let owner = player.inlineSurface?.window {
-                let others = cards.map(\.video).filter { $0.bvid != current.video.bvid && !$0.bvid.isEmpty }
                 let start = session.current
                 let bar = owner.toolbar?.items.first { $0.itemIdentifier.rawValue == "WatchBack" }
                 check(bar != nil && bar?.isEnabled == false, "no back item enabled before first related")
-                let choices = Array(others.prefix(2))
-                for (i,item) in choices.enumerated() {
-                    let old = player.player.currentItem
-                    store.hero.select(item, in: session, appStore: store)
-                    check(player.player.currentItem !== old && session.previous.count == i+1, "old track detached before related")
-                    check(await until(10000) { player.player.rate > 0 && player.isVideoFrameReady }, "related playing \(i)")
-                    note("history forward \(item.bvid)")
-                    await wait(400)
+                let detail = try? await store.videoService.fetchVideoDetail(bvid: start.bvid)
+                let others = (detail?.related ?? []).filter { $0.bvid != current.video.bvid && !$0.bvid.isEmpty }
+                guard let second = others.first, let third = others.dropFirst().first(where: { $0.bvid != second.bvid }) else {
+                    check(false, "no related videos"); finish()
                 }
-                for target in [choices.first, start].compactMap({$0}) {
+                func observed(_ id: String, playing: Bool) async {
+                    let ok = await until(12500) {
+                        player.isVideoFrameReady && player.attachedPicture && player.picture.isReadyForDisplay
+                        && player.clock.seekTarget == nil && (player.player.rate > 0) == playing
+                        && (player.inlineSurface?.window === owner)
+                    }
+                    check(ok, "visible layer \(id) playing=\(playing)")
+                    await wait(290)
+                    note("check video \(id) at \(player.clock.currentTime) playing=\(playing) frame=\(actual(player.inlineSurface) ?? .zero)")
+                    await wait(640)
+                }
+                func forward(_ card: BiliVideoCard) async {
+                    let old = player.player.currentItem
+                    let oldLayer = player.picture
+                    store.hero.select(card, in: session, appStore: store)
+                    check(player.player.currentItem !== old && oldLayer.player == nil && oldLayer.superlayer == nil, "old item detached before related")
+                    await observed(card.bvid, playing:true)
+                }
+                func back(_ target: BiliVideoCard, playing: Bool) async {
+                    let saved = session.previous.last?.position ?? -1
                     if let bar, let action = bar.action, bar.isEnabled {
                         NSApp.sendAction(action, to: bar.target, from: bar)
                     } else { check(false,"missing enabled native back item") }
                     check(target.bvid == session.current.bvid && store.hero.session?.player === player, "back to previous BV")
-                    check(await until(10000) { player.player.rate > 0 && player.isVideoFrameReady }, "previous BV playing")
-                    note("history return \(session.current.bvid)")
-                    await wait(430)
+                    await observed(target.bvid, playing:playing)
+                    check(abs(saved - player.clock.currentTime) < (playing ? 3.5 : 0.22), "restored time")
                 }
+                await observed(start.bvid, playing: true)
+                await forward(second)
+                await back(start, playing:true)
+                await forward(second)
+                player.togglePlayPause()
+                await wait(290)
+                await forward(third)
+                await back(second, playing:false)
+                player.togglePlayPause()
+                await observed(second.bvid, playing:true)
+                await back(start, playing:true)
+                store.hero.select(second, in: session, appStore: store)
+                await wait(80)
+                await back(start, playing:true)
                 check(session.previous.isEmpty && bar?.isEnabled == false, "back history exhausted")
             }
             if full {
@@ -863,6 +1057,7 @@ import SwiftUI
                         }
                         note("enter after comments")
                     }
+                    InterfacePreferences.shared.timelineMode = n == 2 ? .picture : .controls
                     let same = player.player.currentItem
                     let originalOptions = NSApp.presentationOptions
                     let startTime = CACurrentMediaTime()
@@ -895,13 +1090,34 @@ import SwiftUI
                             note("traffic light \(button.rawValue) enabled=\(view?.isEnabled == true) hiddenAncestor=\(view?.isHiddenOrHasHiddenAncestor == true)")
                         }
                     }
+                    let originalDanmaku = store.danmakuSettings.isEnabled
+                    if n == 1 { BiliFullscreenPlayerManager.shared.revealDock(for: player) }
+                    else { BiliFullscreenPlayerManager.shared.controls.pointerMoved(to: CGPoint(x: 585, y: 85), bottom: 0) }
+                    check(await until(1300) { toggleOverlay != nil }, "fullscreen danmaku button mounted \(n)")
+                    toggleOverlay?()
+                    await wait(250)
+                    check(originalDanmaku != store.danmakuSettings.isEnabled, "fullscreen toggles live danmaku setting \(n)")
+                    toggleOverlay?()
+                    check(originalDanmaku == store.danmakuSettings.isEnabled, "restore danmaku setting \(n)")
                     if n == 2 {
                         let point = NSEvent.mouseLocation
                         let manager = BiliFullscreenPlayerManager.shared
-                        manager.controls.pointerMoved(to: point)
+                        manager.controls.pointerMoved(to: CGPoint(x: point.x + 90,y: 300), bottom: 0)
+                        await wait(220)
+                        manager.controls.pointerMoved(to: CGPoint(x: point.x + 90,y: 300), bottom: 0)
                         check(!player.fullscreenDockVisible, "stationary pointer ignored")
-                        manager.controls.pointerMoved(to: NSPoint(x: point.x + 15, y: point.y))
-                        check(player.fullscreenDockVisible, "movement reveals control dock")
+                        let lower = NSPoint(x: point.x + 15, y: 60)
+                        manager.controls.pointerMoved(to: lower, bottom: 0)
+                        check(player.fullscreenDockVisible, "lower zone reveals control dock")
+                        player.scrubbing = true
+                        manager.controls.pointerMoved(to: NSPoint(x: lower.x, y: 220), bottom: 0)
+                        await wait(180)
+                        check(player.fullscreenDockVisible, "controls retained while dragging")
+                        player.scrubbing = false
+                        await wait(210)
+                        check(!player.fullscreenDockVisible, "upper zone hides dock")
+                        manager.controls.pointerMoved(to: lower, bottom: 0)
+                        check(player.fullscreenDockVisible, "reenter bottom zone")
                         // Finish the test motion at the real mouse position.
                         // Treat actual pointer use or playback changes as new
                         // activity instead of counting it as a period of idle.
@@ -1072,12 +1288,225 @@ extension ExperienceCheck {
         }
         store.selectedTab = .popular
         await wait(450)
+        check(store.pageActions.scope?.isEmpty == false, "local search on popular")
+        store.pageActions.term = "筛选"
+        check(store.pageActions.matches(["示例","筛选测试"]) { $0 } == ["筛选测试"], "filter within active scope")
         store.selectedTab = .search
         await wait(400)
+        check(store.pageActions.scope == nil && store.pageActions.term.isEmpty, "scope cleared on page change")
         store.returnToPreviousTab()
         check(store.selectedTab == .popular, "back search to popular")
         store.returnToPreviousTab()
         check(store.selectedTab == .home, "back popular to home")
         await wait(500)
+    }
+}
+
+extension ExperienceCheck {
+    /// Only target our own NSScrollView, never post CGEvents to the system.
+    static func wheel(_ store: AppStore, _ main: NSWindow, _ root: NSView) async {
+        let ui = InterfacePreferences.shared
+        ui.restoreDefaults()
+        let original = main.frame
+        defer { ui.restoreDefaults(); store.appearance = "system" }
+        for width in [1280,960,1440] {
+            main.setFrame(NSRect(x:(1512-CGFloat(width))/2, y:original.minY, width: CGFloat(width),height: original.height),display:true)
+            await wait(680)
+            guard let area = find(root, NSScrollView.self,filter: { $0.visibleRect.width > 600 && $0.visibleRect.height > 400 }) else {
+                check(false, "missing feed scroller")
+                return
+            }
+            let before = area.contentView.bounds.minY
+            var peak = before
+            let screen = main.convertPoint(toScreen: CGPoint(x: main.frame.width/2,y:main.frame.height/2))
+            let loc = CGPoint(x:screen.x, y:CGDisplayBounds(CGMainDisplayID()).height-screen.y)
+            let paced = CommandLine.arguments.contains("paced")
+            let start = ContinuousClock.now
+            note("wheel start \(width)")
+            for i in 0..<288 {
+                let amount: Int32 = ((i / 72) % 2 == 0 ? -23 : 23)
+                if let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,wheelCount: 1, wheel1: amount, wheel2: 0, wheel3: 0) {
+                    e.location = loc
+                    if let event = NSEvent(cgEvent:e) { area.scrollWheel(with: event) }
+                }
+                peak = max(peak, area.contentView.bounds.minY)
+                if paced {
+                    try? await Task.sleep(until: start.advanced(by: .seconds(Double(i + 1) / 120)), tolerance: .microseconds(150))
+                } else { await wait(8) }
+            }
+            note("wheel end \(width) travel \(Int(peak-before))")
+            check(peak - before > 400, "wheel moved grid \(width)")
+            store.pageActions.toTop(in:main)
+            await wait(620)
+            check(area.contentView.bounds.minY < 1,"back after wheel \(width)")
+        }
+        main.setFrame(original,display:true)
+        for (scheme,material,style) in [("light",FloatingMaterial.regular,ActionStyle.clear),
+               ("light",.clear,.clear),("dark",.regular,.tinted),("dark",.clear,.tinted),
+               ("dark",.clear,.clear),("light",.clear,.tinted)] {
+            store.appearance = scheme
+            ui.floatingMaterial = material
+            ui.actionStyle = style
+            await wait(520)
+            note("tools \(scheme) \(material) \(style)")
+            await wait(240)
+            withAnimation(BiliMotion.curve(.spring(duration: 0.46,bounce:0.045))) { store.searchPresented = true }
+            await wait(680)
+            withAnimation(BiliMotion.curve(.spring(duration: 0.38,bounce:0.02))) { store.searchPresented = false }
+            await wait(680)
+        }
+    }
+}
+
+/// The fixture cannot reach an account, the service or its image CDN.
+private final class FolderFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil) else { return }
+        let result: String
+        switch url.path {
+        case "/x/web-interface/nav":
+            result = #"{"code":0,"data":{"isLogin":true,"mid":1,"uname":"本地测试"}}"#
+        case "/x/v3/fav/folder/created/list":
+            result = #"{"code":0,"data":{"list":[{"id":1,"title":"测试收藏夹","media_count":4}],"has_more":false}}"#
+        case "/x/v3/fav/resource/list":
+            let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func field(_ name: String) -> String? { fields.first { $0.name == name }?.value }
+            if field("keyword") == "直到" && field("type") == "1" {
+                result = #"{"code":0,"data":{"has_more":false,"medias":[{"id":15,"bvid":"BVLocal15","title":"直到春日到来 · 跨收藏夹样本"}]}}"#
+            } else if field("keyword") == "样本 2" && field("type") == "0" {
+                result = #"{"code":0,"data":{"has_more":false,"medias":[{"id":2,"bvid":"BVLocal2","title":"本地样本 2"}]}}"#
+            } else if field("keyword") != nil {
+                result = #"{"code":0,"data":{"has_more":false,"medias":[]}}"#
+            } else {
+            result = #"{"code":0,"data":{"has_more":false,"medias":[{"id":1,"bvid":"BVLocal1","title":"本地样本 1"},{"id":2,"bvid":"BVLocal2","title":"本地样本 2"},{"id":3,"bvid":"BVLocal3","title":"本地样本 3"},{"id":4,"bvid":"BVLocal4","title":"本地样本 4"}]}}"#
+            }
+        default: result = #"{"code":-404,"message":"test only"}"#
+        }
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(result.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+extension ExperienceCheck {
+    static func folders(_ store: AppStore) async {
+        let actions = store.pageActions
+        check(await until { store.isLoggedIn && store.hero.host?.window != nil && actions.scope == "" }, "fixture account ready")
+        guard let folders = try? await store.spaceService.fetchFavoriteLibrary(mid: 1),
+              let first = folders.first else { check(false,"fixture folder missing");return }
+        let ui = InterfacePreferences.shared
+        ui.restoreDefaults()
+        for (scheme,speed,animate) in [("light",1.0,true),("dark",1.5,true),("light",1.0,false)] {
+            store.appearance = scheme
+            ui.animate = animate
+            ui.speed = speed
+            await wait(630)
+            note("fixture enter folders \(scheme) \(animate)")
+            store.openLibrary(.favorites)
+            check(await until { actions.scope == "收藏夹" }, "folder list active")
+            await wait(580)
+            favoriteSearch = nil
+            withAnimation(BiliMotion.curve(.snappy)) { store.searchPresented = true }
+            await wait(480)
+            scopedQuery?.wrappedValue = "直"
+            await wait(90)
+            scopedQuery?.wrappedValue = "直到"
+            check(await until { favoriteSearch?.0 == true && favoriteSearch?.1 == "直到" &&
+                favoriteSearch?.2 == 1 && cards.count == 1 && cards.first?.video.aid == 15 },
+                "live matches across all folders, no submit")
+            await wait(640)
+            scopedQuery?.wrappedValue = ""
+            check(await until { actions.term.isEmpty && cards.isEmpty }, "clear restores folders")
+            scopedQuery?.wrappedValue = first.title
+            await wait(410)
+            note("fixture enter folder detail")
+            store.libraryPath.append(BiliRoute.favoriteFolder(first))
+            check(await until { actions.scope == "收藏夹中的视频" && cards.count == 4 }, "four fixture cards")
+            check(actions.term.isEmpty,"old list filter removed")
+            await wait(650)
+            favoriteSearch = nil
+            store.searchPresented = true
+            await wait(350)
+            scopedQuery?.wrappedValue = "样本 2"
+            check(await until { favoriteSearch?.0 == false && favoriteSearch?.1 == "样本 2" &&
+                cards.count == 1 && cards.first?.video.aid == 2 }, "current folder local and remote deduplication")
+            let detailID = actions.activeID
+            actions.refresh()
+            check(await until { actions.refreshingID == nil && actions.activeID == detailID && cards.count == 1 }, "refresh current folder with filter")
+            await wait(350)
+            note("fixture back to folder list")
+            store.libraryPath.removeLast()
+            check(await until { actions.scope == "收藏夹" && actions.term.isEmpty && actions.activeID != detailID }, "return restores folder actions")
+            await wait(650)
+            store.libraryPath.removeLast()
+            check(await until { actions.scope == "" && store.libraryPath.isEmpty }, "return restores My page")
+        }
+        store.appearance = "system"
+        ui.restoreDefaults()
+    }
+}
+
+extension ExperienceCheck {
+    static func verifyTabs(_ owner: NSWindow, _ store: AppStore, _ player: BiliPlayerController) async {
+        guard let start = segmentProbes["简介"], let end = segmentProbes["评论"],
+              start.window === owner, end.window === owner else { check(false,"missing segments"); return }
+        func centre(_ view: NSView) -> NSPoint {
+            view.convert(NSPoint(x: view.bounds.midX,y: view.bounds.midY), to:nil)
+        }
+        func send(_ type: NSEvent.EventType,_ p: CGPoint) {
+            if let event = NSEvent.mouseEvent(with:type,location:p,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+                   windowNumber:owner.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1) {
+                NSApp.sendEvent(event)
+            }
+        }
+        func click(_ p: CGPoint) {
+            send(.leftMouseDown,p)
+            send(.leftMouseUp,p)
+        }
+        let a = centre(start), b = centre(end)
+        let item = player.player.currentItem
+        note("tabs click \(a) \(b)")
+        click(b)
+        await wait(580)
+        check(commentsTab?.wrappedValue == true,"click selects comments")
+        click(a)
+        await wait(460)
+        check(commentsTab?.wrappedValue == false,"click returns to overview")
+        note("tabs drag")
+        send(.leftMouseDown,a)
+        await wait(330)
+        for i in 1...20 {
+            send(.leftMouseDragged,.init(x:a.x+(b.x-a.x)*CGFloat(i)/20,y:b.y))
+            await wait(17)
+        }
+        send(.leftMouseUp,b)
+        await wait(460)
+        check(commentsTab?.wrappedValue == true,"drag selects comments")
+        for point in [a,b,a,b,a] { click(point); await wait(86) }
+        await wait(510)
+        check(commentsTab?.wrappedValue == false,"interrupted selection resolves to last click")
+        check(player.player.currentItem === item, "switching sections keeps current movie")
+        let live = relatedProbes.values.filter { $0.0.window === owner && $0.0.bounds.height >= 40 }
+        note("active related views \(live.count)")
+        if let pair = live.first(where: {
+            let rect = $0.0.convert($0.0.bounds, to: nil)
+            return owner.contentLayoutRect.contains(rect) && rect.minY > 12 && rect.maxY < owner.contentLayoutRect.maxY - 68
+        }) {
+            let (view, hover) = pair
+            note("related hover \(String(describing: actual(view)))")
+            hover.wrappedValue = true
+            await wait(650)
+            let loc = view.convert(NSPoint(x:118,y:18),to:nil)
+            click(loc)
+            await wait(320)
+            check(store.showLoginSheet && player.player.currentItem === item,"related watch later is independent")
+            store.showLoginSheet = false
+            hover.wrappedValue = false
+            await wait(480)
+        } else { note("SKIP no visible related video") }
+        relatedProbes = [:]
     }
 }

@@ -153,6 +153,7 @@ struct SidebarEditor: View {
         }
         .padding(20)
         .animation(BiliMotion.arrival, value: ui.showShortcuts)
+        .onChange(of: sidebar.hidden) { if layout.hidden != sidebar.hidden { layout = sidebar.draft } }
         .onChange(of: layout.items) { sidebar.apply(layout) }
         .onChange(of: layout.hidden) { sidebar.apply(layout) }
         .tint(BiliTheme.pink)

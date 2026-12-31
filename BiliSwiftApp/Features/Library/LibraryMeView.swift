@@ -51,11 +51,16 @@ public struct LibraryMeView: View {
                             }.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
                         }
                     }
-                    HStack {
-                        SettingsLink { Label("设置", systemImage: "gearshape") }
-                        Spacer()
-                        Button("退出登录", role: .destructive) { logout = true }
-                    }.buttonStyle(.glass)
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("其他").biliFont(.headline).padding(.leading, 6)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 18) { utilities }
+                            VStack(alignment: .leading, spacing: 14) { utilities }
+                        }
+                        .buttonStyle(.plain).biliFont(.body)
+                        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                    }
                 } else {
                     AccountPrompt(title: "登录后查看收藏、历史和投稿").frame(minHeight: 360)
                     SettingsLink { Label("设置", systemImage: "gearshape") }.buttonStyle(.glass)
@@ -76,10 +81,27 @@ public struct LibraryMeView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .navigationTitle("我的")
-        .pageRefresh { await store.refreshAccountState() }
+        .pageRefresh("") { await store.refreshAccountState() }
         .confirmationDialog("退出当前账号？", isPresented: $logout) {
             Button("退出登录", role: .destructive) { Task { await store.logout() } }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private var utilities: some View {
+        SettingsLink { Label("应用设置", systemImage: "gearshape") }
+        Button { Task { await store.refreshAccountState() } } label: {
+            Label("刷新账号资料", systemImage: "person.crop.circle.badge.clock")
+        }.disabled(store.isCheckingAuth)
+        Button {
+            Task {
+                BiliDecodedImageStore.shared.clear()
+                await BiliImageCache.shared.clear()
+                store.showToast("已清理图片缓存")
+            }
+        } label: { Label("清理图片缓存", systemImage: "photo.stack") }
+        Button(role: .destructive) { logout = true } label: {
+            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right").foregroundStyle(.red)
         }
     }
 
@@ -90,7 +112,7 @@ public struct LibraryMeView: View {
                 HStack(spacing: 14) {
                     BiliAsyncImage(url: user.avatarURL, preset: .avatar, fadeOnLoad: true)
                         .frame(width: 80, height: 80).clipShape(Circle())
-                        .padding(4).glassEffect(.clear, in: Circle())
+                        .padding(2).glassEffect(.clear, in: Circle())
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 8) {
                             Text(user.uname ?? "我的账号").biliFont(.title2.bold()).textSelection(.enabled)
@@ -177,7 +199,7 @@ struct FollowingView: View {
             if !store.isLoggedIn { AccountPrompt(title: "登录查看关注列表") }
             else {
                 List {
-                    ForEach(people) { person in
+                    ForEach(store.pageActions.matches(people) { $0.uname + ($0.sign ?? "") }) { person in
                         NavigationLink(value: BiliRoute.space(mid: person.mid, name: person.uname)) {
                             HStack(spacing: 14) {
                                 BiliAsyncImage(url: person.avatarURL, preset: .avatar)
@@ -207,7 +229,7 @@ struct FollowingView: View {
             }
         }
         .navigationTitle("我的关注")
-        .pageRefresh { await load(reset: true) }
+        .pageRefresh("关注") { await load(reset: true) }
         .task(id: store.currentUser?.mid) { await load(reset: true) }
     }
 

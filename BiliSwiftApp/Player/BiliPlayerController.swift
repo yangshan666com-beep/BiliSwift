@@ -50,7 +50,52 @@ public final class BiliPlayerController {
     var fullScreenSettled = false
     var fullscreenDockVisible = false
     var fullscreenDockHeight: CGFloat { fullscreenDockVisible ? 90 : 0 }
-    @ObservationIgnored lazy var picture = AVPlayerLayer(player: player)
+    // A layer belongs to one item generation. A departed SwiftUI host must
+    // never take the new item's layer when its old update runs late.
+    @ObservationIgnored private(set) var picture = AVPlayerLayer()
+    @ObservationIgnored weak var cinemaSurface: NSView?
+    @ObservationIgnored private var pictureCheck: Task<Void, Never>?
+    var currentSurface: NSView? { isFullscreen ? cinemaSurface : inlineSurface }
+    var attachedPicture: Bool {
+        guard let view = currentSurface, view.window != nil, let host = view.layer,
+              view.bounds.width > 1, view.bounds.height > 1 else { return false }
+        return picture.superlayer === host && picture.player === player && !picture.isHidden
+    }
+
+    private func renewPicture() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture.player = nil
+        picture.removeFromSuperlayer()
+        picture = AVPlayerLayer(player: player)
+        picture.videoGravity = .resizeAspect
+        isVideoFrameReady = false
+        surfaceVersion &+= 1
+        CATransaction.commit()
+    }
+
+    private func watchPicture(_ token: Int) {
+        pictureCheck?.cancel()
+        pictureCheck = Task { @MainActor [weak self] in
+            // Match AVPlayerLayer readiness to a visible, mounted surface.
+            // Retry once on a stalled video output even if audio is advancing.
+            for pass in 0..<12 {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard let self, self.isCurrent(token), let item = self.player.currentItem,
+                      self.ownsWindowShortcuts else { return }
+                guard self.presentationReady, item.status == .readyToPlay, !self.seekingToResume,
+                      let view = self.currentSurface, view.window != nil else { continue }
+                if self.attachedPicture && self.picture.isReadyForDisplay {
+                    self.setSurfaceReady(true, version: self.surfaceVersion, fullscreen: self.isFullscreen)
+                    return
+                }
+                if !self.attachedPicture { view.needsLayout = true }
+                if pass == 5 && (!self.attachedPicture || self.player.currentTime().seconds > 0.1) {
+                    self.renewPicture()
+                }
+            }
+        }
+    }
     @ObservationIgnored private var frameOutput: AVPlayerItemVideoOutput?
     private static let renderContext = CIContext(options: [.cacheIntermediates: false])
     private(set) var transitionStill: CGImage?
@@ -133,7 +178,8 @@ public final class BiliPlayerController {
     }
 
     func setSurfaceReady(_ ready: Bool, version: Int, fullscreen: Bool) {
-        guard surfaceVersion == version, fullscreen == isFullscreen, player.currentItem != nil else { return }
+        guard surfaceVersion == version, fullscreen == isFullscreen, player.currentItem != nil,
+              !ready || attachedPicture else { return }
         // A replacement item can become displayable at time zero *before*
         // its seek finishes. Keep the last rendered frame over the new layer.
         deferredSurfaceReady = ready && seekingToResume && !isVideoFrameReady
@@ -179,13 +225,14 @@ public final class BiliPlayerController {
     }
 
     func playVideo(bvid: String, aid: Int64, cid: Int64, quality: Int, preferDASH: Bool,
-                   appStore: AppStore, resumeTime: Double? = nil) {
+                   appStore: AppStore, resumeTime: Double? = nil, autoplay: Bool = true) {
         if resumeTime != nil && activeCID == cid && player.currentItem != nil {
             changeQuality(bvid: bvid, aid: aid, cid: cid, quality: quality, dash: preferDASH, appStore: appStore)
             return
         }
         let changingQuality = resumeTime != nil && activeCID == cid
         let token = reserve(appStore: appStore, cid: cid, preservingContent: changingQuality)
+        if !changingQuality { wantsPlayback = autoplay }
         retry = { [weak self, weak appStore] in
             guard let self, let appStore else { return }
             self.playVideo(bvid: bvid, aid: aid, cid: cid, quality: quality,
@@ -495,7 +542,8 @@ public final class BiliPlayerController {
         item.add(output)
         frameOutput = output
         player.replaceCurrentItem(with: item)
-        surfaceVersion &+= 1
+        renewPicture()
+        if ownsWindowShortcuts { watchPicture(token) }
         // Some CDN connections neither send bytes nor report an error. A slow
         // initial connection may be replaced, never raced by another player.
         startupTask = Task { [weak self, weak item] in
@@ -768,6 +816,10 @@ public final class BiliPlayerController {
         timeObserver = nil
         player.pause()
         player.currentItem?.cancelPendingSeeks()
+        pictureCheck?.cancel()
+        pictureCheck = nil
+        picture.player = nil
+        picture.removeFromSuperlayer()
         player.replaceCurrentItem(with: nil)
         dashLoader = nil
         frameOutput = nil
